@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Mr. Ripper
+GenericName=Disc ripper
+Comment=Rip CDs, DVDs, Blu-rays and 4K discs
+Exec=mr-ripper %F
+Icon=mr-ripper
+Terminal=false
+Categories=AudioVideo;DiscBurning;
+Keywords=dvd;bluray;cd;uhd;rip;mkv;flac;
+MimeType=application/x-cd-image;application/vnd.efi.iso;x-content/video-dvd;x-content/video-bluray;x-content/audio-cdda;
+StartupWMClass=mr-ripper

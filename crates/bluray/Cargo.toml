@@ -1,0 +1,11 @@
+[package]
+name = "mrr-bluray"
+description = "Blu-ray and UHD structure, title copying and libbluray/libaacs access"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mrr-core.workspace = true
+log.workspace = true
+libloading.workspace = true

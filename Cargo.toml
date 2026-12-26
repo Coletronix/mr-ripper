@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+mrr-core = { path = "crates/core" }
+mrr-device = { path = "crates/device" }
+mrr-discfs = { path = "crates/discfs" }
+mrr-dvd = { path = "crates/dvd" }
+mrr-bluray = { path = "crates/bluray" }
+mrr-cdda = { path = "crates/cdda" }
+mrr-engine = { path = "crates/engine" }
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+libloading = "0.8"
+# ring rather than aws-lc: it links statically everywhere, so a build runs on other machines too.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+[profile.release]
+lto = "thin"
+strip = "debuginfo"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# Quick to build and quick to run, for trying things on the test machine.
+[profile.try]
+inherits = "release"
+lto = "off"
+codegen-units = 64
+incremental = true
+opt-level = 2

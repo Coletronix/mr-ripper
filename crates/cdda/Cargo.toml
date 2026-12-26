@@ -1,0 +1,14 @@
+[package]
+name = "mrr-cdda"
+description = "Secure CD audio ripping, AccurateRip, MusicBrainz, cue sheets and logs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mrr-core.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+rustls.workspace = true

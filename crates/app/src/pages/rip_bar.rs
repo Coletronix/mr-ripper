@@ -1,0 +1,145 @@
+//! The bar under a disc: what it becomes, where it goes, and the button.
+use crate::app::App;
+use crate::commands::Command;
+use crate::kit::{bytes, choice, elide, primary_button};
+use crate::state::TabState;
+use crate::theme::{self, t};
+use crate::{icons, kit};
+use eframe::egui::{self, Align, Layout, Rect, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use mrr_core::DiscKind;
+use mrr_engine::job::Work;
+use mrr_engine::settings::{AudioFormat, VideoFormat};
+
+pub const HEIGHT: f32 = 104.0;
+
+pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
+    let tokens = t();
+    ui.painter().rect_filled(rect, 0, tokens.panel);
+    ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, tokens.border));
+    let index = app.state.active;
+    let Some(TabState::Ready { scan, selection }) = app.state.tab().map(|t| &t.state) else { return };
+    let kind = scan.disc.kind;
+    let film = scan.disc.main_title().is_some_and(|t| t.main && selection.titles.len() == 1 && selection.titles.contains(&t.id));
+    let (cd, data) = (kind == DiscKind::AudioCd, matches!(kind, DiscKind::Data | DiscKind::Unknown));
+    let count = if cd { selection.tracks.len() } else { selection.titles.len() };
+    let readable = scan.disc.protection.readable;
+    let size = if data { scan.disc.bytes } else { app.state.estimate(index) };
+    let spec = app.state.job_spec(index, data);
+
+    let mut row = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(vec2(26.0, 14.0))).layout(Layout::left_to_right(Align::Min)).id_salt("rip bar"));
+    let ui = &mut row;
+    ui.spacing_mut().item_spacing.x = 18.0;
+    // What a control is at its left end, and what there is to know about it at its right.
+    let caption = |ui: &mut Ui, text: &str, note: &str, ink: egui::Color32| {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
+        let galley = ui.painter().layout_no_wrap(note.to_owned(), theme::body(11.5), ink);
+        // In a small window the numbers matter more than the caption.
+        if galley.size().x < rect.width() - 56.0 {
+            ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, text, theme::body(11.5), tokens.dim);
+        }
+        ui.painter().galley(pos2((rect.right() - galley.size().x).max(rect.left()), rect.center().y - galley.size().y * 0.5), galley, ink);
+    };
+    let narrow = rect.width() < 760.0;
+    if !data {
+        ui.vertical(|ui| {
+            ui.set_width(if narrow { 160.0 } else { 210.0 });
+            ui.spacing_mut().item_spacing.y = 5.0;
+            caption(ui, "Format", "", tokens.dim);
+            if cd {
+                let options = AudioFormat::ALL.map(|f| (f, f.label(), f.note()));
+                choice(ui, "audio format", &mut app.state.settings.audio_format, &options);
+            } else {
+                let options = VideoFormat::ALL.map(|f| (f, f.label(), f.note()));
+                choice(ui, "video format", &mut app.state.settings.video_format, &options);
+            }
+        });
+    }
+    let button_width = if narrow { 160.0 } else { 190.0 };
+    let room = ui.available_width() - button_width - 18.0;
+    ui.vertical(|ui| {
+        ui.set_width(room);
+        let dir = if data { app.state.settings.backup_dir.clone() } else { app.state.output_dir(kind).to_owned() };
+        let free = free_space(ui, &dir);
+        let short = free.is_some_and(|free| size > free);
+        let note = match free {
+            Some(free) if short => format!("needs {}, only {} free", bytes(size), bytes(free)),
+            Some(free) => format!("about {} of {} free", bytes(size), bytes(free)),
+            None => format!("about {}", bytes(size)),
+        };
+        ui.spacing_mut().item_spacing.y = 5.0;
+        caption(ui, "Save to", &note, if short { tokens.error } else { tokens.dim });
+        if folder(ui, &dir.to_string_lossy()).clicked() {
+            if data { app.state.pick_backup_folder(false) } else { app.state.pick_output(kind) }
+        }
+        let file = spec.as_ref().and_then(|spec| match &spec.work {
+            Work::Video { titles, format } => titles.first().map(|t| format!("{}.{}", t.file_stem, format.extension())),
+            _ => None,
+        });
+        if let Some(file) = file {
+            let more = if count > 1 { format!("{file}  and {} more", count - 1) } else { file };
+            let galley = elide(ui, &more, theme::body(11.5), tokens.dim, room);
+            let label = ui.add(egui::Label::new(galley).sense(Sense::click())).on_hover_text("Change how files are named");
+            if label.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                app.settings_page = super::settings::Page::Names;
+                app.place = crate::app::Place::Settings;
+            }
+        }
+    });
+    let label = match (cd, count) {
+        _ if data => "Back up disc".to_owned(),
+        (_, 0) => "Nothing ticked".to_owned(),
+        (true, n) => format!("Rip {n} track{}", if n == 1 { "" } else { "s" }),
+        (false, _) if film => "Rip the film".to_owned(),
+        (false, n) => format!("Rip {n} title{}", if n == 1 { "" } else { "s" }),
+    };
+    // Pressing twice would only make a second copy.
+    let running = spec.as_ref().is_some_and(|spec| {
+        app.state.queue.jobs().iter().any(|job| job.spec.source == spec.source && job.spec.work == spec.work && job.spec.out_dir == spec.out_dir && !job.state().phase.is_over())
+    });
+    let label = if running { if data { "Being backed up" } else { "Being ripped" }.to_owned() } else { label };
+    let ready = spec.is_some() && readable && !running;
+    // Under the main button: the other thing to do with a film disc.
+    let other = !cd && !data && app.state.tab().is_some_and(|tab| tab.is_drive());
+    let top = rect.top() + if other { 16.0 } else { 28.0 };
+    let place = Rect::from_min_size(pos2(rect.right() - 26.0 - button_width, top), vec2(button_width, 44.0));
+    if ui.put(place, |ui: &mut Ui| primary_button(ui, icons::DOWNLOAD, &label, place.size(), ready)).clicked() {
+        if data { Command::Backup.run(app) } else { Command::Rip.run(app) }
+    }
+    if other {
+        let label = if app.state.is_backing_up() { "Being backed up" } else { "Back up disc" };
+        let spot = Rect::from_min_size(pos2(place.left(), place.bottom() + 4.0), vec2(button_width, 26.0));
+        let mut under = ui.new_child(UiBuilder::new().max_rect(spot).layout(Layout::centered_and_justified(egui::Direction::LeftToRight)).id_salt("back up"));
+        let link = under.add_enabled_ui(Command::Backup.enabled(app), |ui| kit::link(ui, label)).inner;
+        if link.on_hover_text("Copies the whole disc to your computer. Rip from the copy later, without the disc.").clicked() {
+            Command::Backup.run(app);
+        }
+    }
+}
+
+/// The output folder as a button that opens the folder chooser.
+fn folder(ui: &mut Ui, path: &str) -> egui::Response {
+    let tokens = t();
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::CONTROL), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Save to {path}")));
+    let hot = response.hovered() || response.has_focus();
+    ui.painter().rect(rect, theme::RADIUS, tokens.field, Stroke::new(1.0, if hot { tokens.accent } else { tokens.field_border }), StrokeKind::Inside);
+    kit::icon_text(ui, pos2(rect.left() + 17.0, rect.center().y), icons::FOLDER_OPEN, 16.0, tokens.dim);
+    let galley = elide(ui, path, theme::body(13.0), tokens.text, rect.width() - 100.0);
+    ui.painter().galley(pos2(rect.left() + 32.0, rect.center().y - galley.size().y * 0.5), galley, tokens.text);
+    ui.painter().text(pos2(rect.right() - 12.0, rect.center().y), egui::Align2::RIGHT_CENTER, "Change", theme::medium(12.0), tokens.accent_ink);
+    response.on_hover_text("Choose another folder")
+}
+
+/// Free space where the rip goes, asked at most every few seconds.
+fn free_space(ui: &Ui, dir: &std::path::Path) -> Option<u64> {
+    let id = egui::Id::unique("free space").with(dir);
+    let now = ui.input(|i| i.time);
+    if let Some((then, free)) = ui.data(|d| d.get_temp::<(f64, Option<u64>)>(id))
+        && now - then < 4.0
+    {
+        return free;
+    }
+    let free = mrr_engine::space::free(dir);
+    ui.data_mut(|d| d.insert_temp(id, (now, free)));
+    free
+}

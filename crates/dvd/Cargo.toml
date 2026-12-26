@@ -1,0 +1,11 @@
+[package]
+name = "mrr-dvd"
+description = "DVD-Video structure, title copying and libdvdcss access"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mrr-core.workspace = true
+log.workspace = true
+libloading.workspace = true

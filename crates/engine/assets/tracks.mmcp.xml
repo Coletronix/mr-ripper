@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Makes MakeMKV write the tracks Mr. Ripper asks for: the word after defaultSelection is replaced before use. -->
+<profile>
+    <name lang="eng">Mr. Ripper</name>
+    <mkvSettings
+        ignoreForcedSubtitlesFlag="false"
+        useISO639Type2T="false"
+        setFirstAudioTrackAsDefault="true"
+        setFirstSubtitleTrackAsDefault="false"
+        setFirstForcedSubtitleTrackAsDefault="true"
+        insertFirstChapter00IfMissing="true"
+    />
+    <outputSettings name="copy" outputFormat="directCopy">
+        <description lang="eng">Copy track as is</description>
+    </outputSettings>
+    <outputSettings name="lpcm" outputFormat="LPCM-raw">
+        <description lang="eng">Save as raw LPCM</description>
+    </outputSettings>
+    <outputSettings name="wavex" outputFormat="LPCM-wavex">
+        <description lang="eng">Save as LPCM in WAV container</description>
+    </outputSettings>
+    <trackSettings input="default">
+        <output outputSettingsName="copy" defaultSelection="SELECTION"></output>
+    </trackSettings>
+    <trackSettings input="LPCM-stereo">
+        <output outputSettingsName="lpcm" defaultSelection="SELECTION"></output>
+    </trackSettings>
+    <trackSettings input="LPCM-multi">
+        <output outputSettingsName="wavex" defaultSelection="SELECTION"></output>
+    </trackSettings>
+</profile>

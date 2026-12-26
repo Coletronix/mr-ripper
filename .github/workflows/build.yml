@@ -1,0 +1,38 @@
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p mr-ripper -p mrr-cli
+      - if: runner.os == 'Linux'
+        run: sh packaging/linux/package.sh
+      - if: runner.os == 'macOS'
+        run: sh packaging/macos/package.sh
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          choco install nsis -y --no-progress
+          mkdir -p dist
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          "/c/Program Files (x86)/NSIS/makensis.exe" -DVERSION=$version -DBIN="$(cygpath -w "$PWD/target/release")" packaging/windows/installer.nsi
+          7z a dist/mr-ripper-$version-windows.zip ./target/release/mr-ripper.exe ./target/release/mrrip.exe LICENSE-MIT LICENSE-APACHE NOTICE.md ./assets/fonts/IBMPlex-OFL.txt ./assets/fonts/Phosphor-LICENSE.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mr-ripper-${{ runner.os }}
+          path: dist/*

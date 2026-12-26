@@ -1,0 +1,19 @@
+[package]
+name = "mrr-engine"
+description = "Rip jobs: tools, muxing, encoding, MakeMKV, naming, metadata"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mrr-core.workspace = true
+log.workspace = true
+mrr-device.workspace = true
+mrr-discfs.workspace = true
+mrr-dvd.workspace = true
+mrr-bluray.workspace = true
+mrr-cdda.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+fs4 = "0.13"
