@@ -18,8 +18,9 @@ or a tagged album. For Linux, Windows and macOS, written in Rust.
 - **Backs up whole discs** to rip from later, without the disc. Backups stay listed, and folders of backups made with
   MakeMKV can be added to the list.
 - **Names films for Jellyfin** if you want: `Film (2018)/Film (2018) - DVD.mkv`, extras in an `Extras` folder
-  (Settings, File names). With a free key from [TMDB](https://www.themoviedb.org) it finds the film and its year, and adds
-  `movie.nfo`, poster, background and logo.
+  (Settings, File names). It finds the film and its year on [Wikidata](https://www.wikidata.org), without an account,
+  and writes a `movie.nfo` from which Jellyfin gets the description and pictures. To have those in the folder right away,
+  add a free key from [TMDB](https://www.themoviedb.org).
 - **Works through a stack.** Several drives at once, a queue, and a mode that rips each disc as it goes in.
 
 ![An audio CD](docs/images/cd.png)

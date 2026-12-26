@@ -199,7 +199,7 @@ fn next_step(app: &mut App, ui: &mut Ui) {
             }
         }
     };
-    let nameless = app.state.settings.names() == Some(Names::Jellyfin) && app.state.settings.film_database().is_none() && disc.kind.is_video() && selection.year.trim().is_empty();
+    let nameless = app.state.settings.names() == Some(Names::Jellyfin) && disc.kind.is_video() && selection.year.trim().is_empty() && !app.state.looks_up_films(selection);
     let text = if nameless { format!("{text} Add the year, so that Jellyfin finds the right film.") } else { text };
     if !text.is_empty() {
         ui.add(egui::Label::new(egui::RichText::new(text).size(13.5)).wrap());

@@ -187,8 +187,8 @@ fn describe(context: &Context<'_>, titles: &[(&TitlePick, &Title)]) -> Result<()
     let Some((pick, _)) = titles.iter().find(|(_, title)| title.main || film_only) else { return Ok(()) };
     let file = job.spec.out_dir.join(&pick.file_stem);
     let Some(folder) = file.parent().filter(|folder| folder.is_dir()) else { return Ok(()) };
-    job.send(Event::Step { name: "Getting the film's details and pictures".into() });
-    match crate::library::describe(&database, film, folder, &job.cancel) {
+    job.send(Event::Step { name: if database.tmdb().is_some() { "Getting the film's details and pictures" } else { "Noting which film it is" }.into() });
+    match crate::library::describe(database.tmdb(), film, folder, &job.cancel) {
         Ok((written, trouble)) => {
             for path in written {
                 let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());

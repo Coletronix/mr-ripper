@@ -37,7 +37,8 @@ SOURCE is a drive, a disc image or a folder; the first drive when left out.
       --name TEXT              the film's or show's name for file names
       --year YEAR
       --jellyfin               name films the way Jellyfin likes: Film (2018) - DVD.mkv
-                               with details and pictures if TMDB_KEY or the settings hold a key
+                               with a note of which film it is, from which Jellyfin gets the rest;
+                               pictures too if TMDB_KEY or the settings hold a TMDB key
       --tmdb NUMBER            which film it is, by its number at themoviedb.org
       --engine NAME            auto native makemkv
       --offline                do not look anything up online
@@ -253,9 +254,9 @@ fn job(args: &Args, settings: &mut Settings, scan: &Scan, source: Source) -> Res
     Ok(JobSpec { source, disc, work, out_dir, film: film.map(Box::new) })
 }
 
-/// The film on the disc, for Jellyfin, when there is a key to look it up with.
+/// The film on the disc, for Jellyfin.
 fn film(args: &Args, settings: &Settings, disc: &Disc) -> Result<Option<Film>, String> {
-    let Some(database) = settings.film_database().filter(|_| !args.offline) else { return Ok(None) };
+    let Some(database) = settings.film_database() else { return Ok(None) };
     if let Some(id) = args.tmdb {
         return database.film(id).map(Some).map_err(|e| e.to_string());
     }
@@ -267,7 +268,7 @@ fn film(args: &Args, settings: &Settings, disc: &Disc) -> Result<Option<Film>, S
             Ok(Some(film))
         }
         Ok((found, None)) => {
-            eprintln!("warning: not sure which film this is, so it gets no details; say which with --tmdb NUMBER");
+            eprintln!("warning: not sure which film this is, so Jellyfin will go by its name; say which with --tmdb NUMBER");
             for candidate in found.iter().take(8) {
                 eprintln!("  {:>8}  {}", candidate.tmdb, names::with_year(&candidate.title, &candidate.year));
             }
@@ -285,6 +286,7 @@ fn run() -> Result<(), String> {
     let mut settings = Settings::load();
     if args.offline {
         settings.online_metadata = false;
+        settings.film_lookup = false;
         settings.accurate_rip = false;
     }
     if let Some(key) = std::env::var("TMDB_KEY").ok().filter(|key| !key.trim().is_empty()) {

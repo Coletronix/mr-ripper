@@ -3,7 +3,7 @@ use crate::setup::{News, Setup};
 use eframe::egui;
 use mrr_core::{Album, CancelToken, Disc, DiscKind, Event, LogLevel, Need, Progress, Source, StreamKind};
 use mrr_engine::backups::{self, Backup};
-use mrr_engine::film::{Candidate, Film};
+use mrr_engine::film::{Candidate, Film, tmdb::Tmdb};
 use mrr_engine::job::{JobSpec, TitlePick, Work};
 use mrr_engine::queue::{Queue, Resources};
 use mrr_engine::session::{self, Scan};
@@ -543,6 +543,11 @@ impl State {
         disc.is_some_and(|disc| disc.kind.is_video() && disc.titles.iter().filter(|t| t.main && t.duplicate_of.is_none()).count() == 1)
     }
 
+    /// Whether the film's name and year may still fill in by themselves.
+    pub fn looks_up_films(&self, selection: &Selection) -> bool {
+        self.settings.film_database().is_some() && matches!(selection.lookup, Lookup::Idle | Lookup::Searching)
+    }
+
     fn selection_mut(&mut self, key: u64) -> Option<&mut Selection> {
         match self.tabs.iter_mut().find(|tab| tab.key == key).map(|tab| &mut tab.state) {
             Some(TabState::Ready { selection, .. }) => Some(selection),
@@ -609,7 +614,7 @@ impl State {
         self.film_key = FilmKey::default();
         for tab in &mut self.tabs {
             if let TabState::Ready { selection, .. } = &mut tab.state
-                && selection.film.is_none()
+                && selection.film.as_ref().is_none_or(|film| film.plot.is_empty())
             {
                 selection.lookup = Lookup::Idle;
             }
@@ -617,7 +622,7 @@ impl State {
     }
 
     pub fn check_film_key(&mut self) {
-        let Some(database) = self.settings.film_database() else { return };
+        let Some(database) = Tmdb::new(&self.settings.tmdb_key) else { return };
         self.film_key = FilmKey { busy: true, answer: None };
         let key = self.settings.tmdb_key.clone();
         self.spawn(move |sender| {

@@ -1,4 +1,5 @@
 //! Everything the user can choose, saved as JSON.
+use crate::film::{Database, tmdb::Tmdb};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -134,7 +135,9 @@ pub struct Settings {
     /// For titles ripped together with the film they belong to.
     pub extra_template: String,
     pub music_template: String,
-    /// The user's key for The Movie Database, which describes films for Jellyfin.
+    /// Find out which film a disc holds when films are named for Jellyfin.
+    pub film_lookup: bool,
+    /// The user's key for The Movie Database, for descriptions and pictures. Films are found without it too.
     pub tmdb_key: String,
     /// Titles shorter than this many seconds are hidden and never picked.
     pub min_title_seconds: u32,
@@ -174,6 +177,7 @@ impl Default for Settings {
             episode_template: "{name}/{name} - {title_no:02}".into(),
             extra_template: "{name}/Extras/{film} - Extra {title_no:02}".into(),
             music_template: "{artist}/{album}/{track:02} - {title}".into(),
+            film_lookup: true,
             tmdb_key: String::new(),
             min_title_seconds: 120,
             audio_languages: Vec::new(),
@@ -207,9 +211,10 @@ pub fn config_dir() -> PathBuf {
 }
 
 impl Settings {
-    /// The film database, when films are named for Jellyfin and there is a key for it.
-    pub fn film_database(&self) -> Option<crate::film::Tmdb> {
-        (self.names() == Some(Names::Jellyfin)).then(|| crate::film::Tmdb::new(&self.tmdb_key)).flatten()
+    /// Where films are looked up, when they are named for Jellyfin.
+    pub fn film_database(&self) -> Option<Database> {
+        let wanted = self.film_lookup && self.names() == Some(Names::Jellyfin);
+        wanted.then(|| Tmdb::new(&self.tmdb_key).map_or_else(|| Database::Wikidata(Default::default()), Database::Tmdb))
     }
 
     /// `None` when the user wrote a template of their own.

@@ -148,7 +148,6 @@ fn backups(state: &mut State) {
 /// A film that was looked up (`--demo --view film`), or that could be several (`--view which-film`).
 pub fn film(state: &mut State, sure: bool) {
     state.settings.movie_template = Names::Jellyfin.film().into();
-    state.settings.tmdb_key = "demo".into();
     let Some(TabState::Ready { selection, .. }) = state.tabs.first_mut().map(|tab| &mut tab.state) else { return };
     let candidate = |tmdb, title: &str, year: &str| Candidate { tmdb, title: title.into(), year: year.into() };
     selection.lookup = Lookup::Found(vec![candidate(1, "The Long Orbit", "2025"), candidate(2, "The Long Orbit", "1974")]);

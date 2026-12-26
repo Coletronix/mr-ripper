@@ -13,5 +13,7 @@ are installed, under their own terms.
 To ask MakeMKV about its licence and the drives, Mr. Ripper speaks the protocol of MakeMKV's own window. The numbers
 come from `aproxy.h` and `apdefs.h` of makemkv-oss, which GuinpinSoft placed into the public domain. No code was copied.
 
-Film details and pictures come from The Movie Database (TMDB), with a key the user brings.
+Films are recognised with facts from Wikidata, which are in the public domain (CC0).
+
+Film descriptions and pictures come from The Movie Database (TMDB), if the user brings a key.
 This product uses the TMDB API but is not endorsed or certified by TMDB.

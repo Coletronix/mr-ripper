@@ -1,40 +1,29 @@
 //! Which film the disc holds, for its details in Jellyfin: found by itself, corrected by the user.
-use crate::app::{App, Place};
+use crate::app::App;
 use crate::kit;
 use crate::state::{Lookup, TabState};
 use crate::theme::t;
 use crate::icons;
 use eframe::egui::{self, Ui, vec2};
 use mrr_engine::names::with_year;
-use mrr_engine::settings::Names;
 
 /// How many search results are offered.
 const OFFERED: usize = 8;
 
-/// One line under the film's name. Nothing at all unless films are named for Jellyfin.
+/// One line under the film's name. Nothing at all unless films are looked up, which is for Jellyfin only.
 pub fn line(app: &mut App, ui: &mut Ui) {
     let Some(key) = app.state.tab().map(|tab| tab.key) else { return };
-    if app.state.settings.names() != Some(Names::Jellyfin) || !app.state.holds_one_film(key) {
-        return;
-    }
-    if app.state.settings.film_database().is_none() {
-        ui.horizontal(|ui| {
-            kit::dim(ui, "Jellyfin details and pictures need a free key.");
-            if kit::link(ui, "Set up").clicked() {
-                app.settings_page = super::settings::Page::Names;
-                app.place = Place::Settings;
-            }
-        });
+    if app.state.settings.film_database().is_none() || !app.state.holds_one_film(key) {
         return;
     }
     app.state.look_up_once(key);
     let Some(TabState::Ready { selection, .. }) = app.state.tab().map(|tab| &tab.state) else { return };
-    let known = selection.film.as_ref().map(|film| with_year(&film.title, film.year()));
+    let known = selection.film.as_ref().map(|film| (film, with_year(&film.title, film.year())));
     let (icon, color, text) = match (&known, &selection.lookup) {
-        (_, Lookup::Idle | Lookup::Searching) => (None, t().dim, "Looking up the film's details".to_owned()),
-        (Some(film), _) => (Some(icons::CHECK_CIRCLE), t().good, format!("{film}, with details and pictures")),
+        (_, Lookup::Idle | Lookup::Searching) => (None, t().dim, "Finding out which film this is".to_owned()),
+        (Some((film, name)), _) => (Some(icons::CHECK_CIRCLE), t().good, if film.plot.is_empty() { format!("Recognised as {name}") } else { format!("{name}, with details and pictures") }),
         (None, Lookup::Failed(reason)) => (Some(icons::WARNING), t().warning, reason.clone()),
-        (None, Lookup::Found(found)) if found.is_empty() => (Some(icons::INFO), t().dim, "TMDB knows no film of this name".to_owned()),
+        (None, Lookup::Found(found)) if found.is_empty() => (Some(icons::INFO), t().dim, "No film of this name was found. Correct the name above, then search again.".to_owned()),
         (None, Lookup::Found(_)) => (Some(icons::INFO), t().warning, "Which film is this?".to_owned()),
     };
     let found = if let Lookup::Found(found) = &selection.lookup { found.clone() } else { Vec::new() };
@@ -50,7 +39,7 @@ pub fn line(app: &mut App, ui: &mut Ui) {
         let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
         kit::icon_text(ui, rect.center(), icon, 15.0, color);
         ui.add(egui::Label::new(egui::RichText::new(text).size(12.5)).truncate());
-        let menu = kit::link(ui, if known.is_some() { "Not this one?" } else { "Choose" });
+        let menu = kit::link(ui, if known.is_some() { "Not this one?" } else if found.is_empty() { "Search" } else { "Choose" });
         egui::Popup::menu(&menu).show(|ui| {
             for candidate in found.iter().take(OFFERED) {
                 if ui.button(with_year(&candidate.title, &candidate.year)).clicked() {
@@ -61,7 +50,7 @@ pub fn line(app: &mut App, ui: &mut Ui) {
                 ui.separator();
             }
             search = ui.button("Search for the name and year above").clicked();
-            forget = known.is_some() && ui.button("Leave the details out").clicked();
+            forget = known.is_some() && ui.button("Leave it to Jellyfin").clicked();
         });
     });
     if let Some(id) = chosen {
@@ -75,10 +64,16 @@ pub fn line(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// The key, where films' names are chosen.
-pub fn key(app: &mut App, ui: &mut Ui) {
-    kit::section(ui, "Film details and pictures for Jellyfin");
-    kit::dim(ui, "Writes movie.nfo, poster, background and logo beside each film, and fills in its year. They come from The Movie Database (TMDB), which gives everyone a free key. Only the film's name and year are sent, with your key.");
+/// How films are looked up, where their names are chosen.
+pub fn lookup(app: &mut App, ui: &mut Ui) {
+    kit::section(ui, "Which film it is");
+    kit::switch(ui, &mut app.state.settings.film_lookup, "Look up films on Wikidata", "Free, without an account. Sends only the film's name");
+    if !app.state.settings.film_lookup {
+        return;
+    }
+    kit::dim(ui, "Fills in the film's name and year, and notes its IMDb and TMDB numbers in movie.nfo. Jellyfin then takes it for the right film and gets the description and pictures by itself.");
+    kit::section(ui, "Pictures in the film's folder (optional)");
+    kit::dim(ui, "Jellyfin does not need this. With a free key from The Movie Database (TMDB), the description, poster, background and logo are saved beside the film right away. The name is then sent there instead.");
     ui.add_space(2.0);
     ui.horizontal(|ui| {
         let width = (ui.available_width() - 100.0).min(460.0);
@@ -101,9 +96,9 @@ pub fn key(app: &mut App, ui: &mut Ui) {
         None => {}
     }
     if kit::link(ui, "Get a free key at themoviedb.org").clicked()
-        && let Err(error) = open::that_detached(mrr_engine::film::KEY_PAGE)
+        && let Err(error) = open::that_detached(mrr_engine::film::tmdb::KEY_PAGE)
     {
-        app.state.toast(mrr_core::LogLevel::Error, format!("{}: {error}", mrr_engine::film::KEY_PAGE));
+        app.state.toast(mrr_core::LogLevel::Error, format!("{}: {error}", mrr_engine::film::tmdb::KEY_PAGE));
     }
-    kit::dim(ui, mrr_engine::film::NOTICE);
+    kit::dim(ui, mrr_engine::film::tmdb::NOTICE);
 }

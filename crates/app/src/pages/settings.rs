@@ -182,7 +182,7 @@ fn names(app: &mut App, ui: &mut Ui) {
         }
     }
     if names == Some(Names::Jellyfin) {
-        super::film::key(app, ui);
+        super::film::lookup(app, ui);
     }
     let settings = &mut app.state.settings;
     section(ui, "Films");
@@ -355,7 +355,8 @@ fn about(ui: &mut Ui) {
         ("IBM Plex", "SIL Open Font License 1.1"),
         ("Phosphor Icons", "MIT"),
         ("MusicBrainz, Cover Art Archive and AccurateRip", "online services"),
-        ("The Movie Database (TMDB)", mrr_engine::film::NOTICE),
+        ("The Movie Database (TMDB)", mrr_engine::film::tmdb::NOTICE),
+        ("Wikidata", "facts about films, CC0"),
         ("FFmpeg, libdvdcss, libbluray and MakeMKV", "separate programs, not included"),
     ] {
         ui.horizontal(|ui| {
