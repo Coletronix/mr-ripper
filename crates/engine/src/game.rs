@@ -70,19 +70,7 @@ pub fn detect(fs: &mut dyn DiscFs, has_audio_tracks: bool) -> Option<DetectedGam
             },
         });
     }
-    if lower_map.contains_key("opening.bnr") {
-        let title = clean_game_title(None, None, &volume_label);
-        return Some(DetectedGame {
-            title,
-            info: GameInfo {
-                platform: GamePlatform::GameCube,
-                volume_label,
-                has_audio_tracks,
-                files: total_files,
-                ..Default::default()
-            },
-        });
-    }
+    // GameCube and Wii discs have no ISO 9660 / UDF filesystem: see `detect_nintendo`.
 
     // 2. Windows / DOS PC discs.
     let autorun = lower_map
@@ -134,28 +122,27 @@ pub fn detect(fs: &mut dyn DiscFs, has_audio_tracks: bool) -> Option<DetectedGam
         }
     }
 
-    let has_dos_markers = files.iter().any(|p| {
-        let name = file_name_lower(p);
-        matches!(name.as_str(), "dos4gw.exe" | "install.bat" | "play.bat" | "go.bat" | "dosbox.conf")
-    });
-    let has_win_markers = autorun.open.is_some()
-        || has_pe
-        || files.iter().any(|p| {
-            let lower = p.to_ascii_lowercase();
-            lower.contains("directx")
-                || lower.ends_with(".msi")
-                || file_name_lower(p) == "setup.ini"
-                || file_name_lower(p) == "data1.cab"
-        });
-
-    if !has_win_markers && !has_dos_markers && !has_mz_only {
+    // Driver, software and office discs also carry autorun.inf, setup.exe and InstallShield
+    // cabinets, so a runnable program alone does not make a game: it also needs files that
+    // games ship and other software does not (DirectX runtimes, game video, game archives).
+    if looks_like_driver_or_software(&files) {
         return None;
     }
+    let has_dos_markers = files.iter().any(|p| {
+        let name = file_name_lower(p);
+        matches!(name.as_str(), "dos4gw.exe" | "dos32a.exe" | "pmodew.exe" | "dosbox.conf")
+    });
+    let game_markers = has_game_markers(&files);
+    let has_win_program = autorun_open.is_some() || installer.is_some() || has_pe;
 
-    let platform = if has_pe || (has_win_markers && !has_dos_markers) {
+    let platform = if has_pe && game_markers {
+        GamePlatform::WindowsPc
+    } else if has_dos_markers || (has_mz_only && game_markers) {
+        GamePlatform::DosPc
+    } else if has_win_program && game_markers {
         GamePlatform::WindowsPc
     } else {
-        GamePlatform::DosPc
+        return None;
     };
 
     let win_compat = if platform == GamePlatform::WindowsPc {
@@ -194,16 +181,98 @@ fn walk(fs: &mut dyn DiscFs, dir: &str, depth: usize, max_depth: usize, files: &
             format!("{dir}/{}", entry.name)
         };
         if entry.is_dir {
-            if depth < max_depth {
-                walk(fs, &path, depth + 1, max_depth, files, total_files);
-            }
+            // Go all the way down so `total_files` counts every file, but list only the
+            // shallow ones: detection looks no deeper than `max_depth` folders.
+            walk(fs, &path, depth + 1, max_depth, files, total_files);
         } else {
             *total_files += 1;
-            if files.len() < 4000 {
+            if depth <= max_depth && files.len() < 4000 {
                 files.push(path);
             }
         }
     }
+}
+
+/// File types that games ship and other software rarely does.
+fn has_game_markers(files: &[String]) -> bool {
+    const GAME_EXTENSIONS: &[&str] = &[
+        ".bik", ".bk2", ".smk", ".pak", ".pk3", ".pk4", ".vpk", ".wad", ".grp", ".big", ".mix", ".rff", ".lfd", ".xmi", ".sav",
+    ];
+    files.iter().any(|p| {
+        let lower = p.to_ascii_lowercase();
+        let name = file_name_lower(p);
+        lower.split('/').any(|part| part.starts_with("directx") || part == "dx7" || part == "dx8" || part == "dx9" || part == "dxsetup")
+            || name == "dxsetup.exe"
+            || name == "dos4gw.exe"
+            || name == "binkw32.dll"
+            || name == "smackw32.dll"
+            || GAME_EXTENSIONS.iter().any(|ext| name.ends_with(ext))
+    })
+}
+
+/// A driver package (.inf with a signed .cat catalogue) or a folder named for drivers.
+fn looks_like_driver_or_software(files: &[String]) -> bool {
+    let outside_redist = |p: &&String| {
+        let lower = p.to_ascii_lowercase();
+        !(lower.contains("directx") || lower.contains("redist") || lower.contains("dxsetup"))
+    };
+    let has_driver_dir = files.iter().filter(outside_redist).any(|p| {
+        let lower = p.to_ascii_lowercase();
+        let mut parts: Vec<&str> = lower.split('/').collect();
+        parts.pop();
+        parts.iter().any(|d| matches!(*d, "driver" | "drivers" | "drv" | "x64drivers" | "win64drivers"))
+    });
+    let has_inf = files.iter().filter(outside_redist).any(|p| {
+        let name = file_name_lower(p);
+        name.ends_with(".inf") && name != "autorun.inf"
+    });
+    let has_cat = files.iter().filter(outside_redist).any(|p| file_name_lower(p).ends_with(".cat"));
+    has_driver_dir || (has_inf && has_cat)
+}
+
+/// GameCube and Wii discs have no PC filesystem; they are told apart by the magic number
+/// in their disc header (the first 0x60 bytes of the image).
+pub fn detect_nintendo(header: &[u8]) -> Option<DetectedGame> {
+    if header.len() < 0x60 {
+        return None;
+    }
+    let word = |at: usize| u32::from_be_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]]);
+    let platform = if word(0x18) == 0x5D1C_9EA3 {
+        GamePlatform::Wii
+    } else if word(0x1C) == 0xC233_9F3D {
+        GamePlatform::GameCube
+    } else {
+        return None;
+    };
+    let game_id: String = header[0..6].iter().filter(|b| b.is_ascii_alphanumeric()).map(|&b| b as char).collect();
+    let name_bytes = &header[0x20..header.len().min(0x20 + 0x3E0)];
+    let end = name_bytes.iter().position(|&b| b == 0).unwrap_or(name_bytes.len());
+    let name: String = String::from_utf8_lossy(&name_bytes[..end]).chars().filter(|c| !c.is_control()).collect();
+    let name = name.trim();
+    let title = if name.is_empty() { if game_id.is_empty() { "Game".to_owned() } else { game_id.clone() } } else { name.to_owned() };
+    Some(DetectedGame {
+        title,
+        info: GameInfo { platform, volume_label: game_id, files: 0, ..Default::default() },
+    })
+}
+
+/// The name of a game's output folder, before `unique_path` makes it unique: the name the
+/// user typed, else the detected name, else "Game". Shared by the rip and its preview.
+pub fn folder_name(requested: &str, disc_name: &str) -> String {
+    let raw = if !requested.trim().is_empty() {
+        requested.trim()
+    } else if !disc_name.trim().is_empty() {
+        disc_name.trim()
+    } else {
+        "Game"
+    };
+    sanitize_component(raw)
+}
+
+/// Removes line breaks, other control characters and double quotes from text written into
+/// line-based files (.desktop, dosbox.conf) that have no quoting of their own.
+fn line_safe(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control() && *c != '"').collect()
 }
 
 fn file_name_lower(path: &str) -> String {
@@ -387,7 +456,7 @@ fn classify_exe(fs: &mut dyn DiscFs, path: &str) -> ExeKind {
         return ExeKind::Other;
     }
     let pe_offset = u32::from_le_bytes([header[60], header[61], header[62], header[63]]) as u64;
-    if pe_offset >= 64 && pe_offset < 1024 * 1024 {
+    if (64..1024 * 1024).contains(&pe_offset) {
         let mut sig = [0u8; 4];
         if f.seek(std::io::SeekFrom::Start(pe_offset)).is_ok()
             && f.read_exact(&mut sig).is_ok()
@@ -523,6 +592,9 @@ pub fn write_bundle(
     write_tracked(game_dir.join("Play.bat"), win_bat.as_bytes(), false, &mut written)?;
 
     let win_ps1 = windows_ps1(title, &slug, info, iso_file, has_disc_dir);
+    // Windows PowerShell 5.1 reads a .ps1 without a byte order mark in the ANSI code page,
+    // which garbles any name outside ASCII.
+    let win_ps1 = format!("\u{feff}{win_ps1}");
     write_tracked(game_dir.join("Play.ps1"), win_ps1.as_bytes(), false, &mut written)?;
 
     let desktop = linux_desktop(game_dir, title, icon_file);
@@ -576,8 +648,9 @@ fn win_rel(p: &str) -> String {
 }
 
 fn linux_desktop(game_dir: &Path, title: &str, icon_file: Option<&str>) -> String {
+    let title = line_safe(title);
     let icon_line = match icon_file {
-        Some(name) => format!("Icon={}\n", game_dir.join(name).display()),
+        Some(name) => format!("Icon={}\n", line_safe(&game_dir.join(name).display().to_string())),
         None => "Icon=applications-games\n".into(),
     };
     format!(
@@ -593,10 +666,11 @@ fn linux_desktop(game_dir: &Path, title: &str, icon_file: Option<&str>) -> Strin
 }
 
 fn dosbox_conf(info: &GameInfo, iso_file: Option<&str>, has_disc_dir: bool) -> String {
+    // DOSBox has no escaping inside quotes, so names lose line breaks and double quotes.
     let mount_d = if let Some(iso) = iso_file {
-        format!("imgmount d \"{iso}\" -t iso")
+        format!("imgmount d \"{}\" -t iso", line_safe(iso))
     } else if has_disc_dir {
-        format!("mount d \"disc\" -t cdrom -label \"{}\"", info.volume_label)
+        format!("mount d \"disc\" -t cdrom -label \"{}\"", line_safe(&info.volume_label))
     } else {
         String::new()
     };
@@ -605,7 +679,7 @@ fn dosbox_conf(info: &GameInfo, iso_file: Option<&str>, has_disc_dir: bool) -> S
         .as_deref()
         .or(info.installer.as_deref())
         .or(info.autorun.as_deref())
-        .map(win_rel)
+        .map(|p| line_safe(&win_rel(p)))
         .unwrap_or_default();
     format!(
         "[sdl]\r\n\
@@ -632,6 +706,7 @@ fn linux_launcher(title: &str, slug: &str, info: &GameInfo, iso_file: Option<&st
         GamePlatform::DosPc => format!(
             "#!/usr/bin/env bash\n\
              set -euo pipefail\n\
+             TITLE={title_q}\n\
              DIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\n\
              cd \"$DIR\"\n\
              mkdir -p \"$DIR/dos-drive\"\n\
@@ -640,8 +715,9 @@ fn linux_launcher(title: &str, slug: &str, info: &GameInfo, iso_file: Option<&st
                  exec \"$bin\" -conf \"$DIR/dosbox.conf\" \"$@\"\n\
                fi\n\
              done\n\
-             echo \"DOSBox is required to play {title}. Install it with: sudo apt install dosbox\" >&2\n\
-             exit 1\n"
+             echo \"DOSBox is required to play $TITLE. Install it with: sudo apt install dosbox\" >&2\n\
+             exit 1\n",
+            title_q = sh_quote(title),
         ),
         GamePlatform::PlayStation => linux_console_launcher(title, iso_file.unwrap_or(""), &["duckstation-qt", "duckstation", "retroarch"]),
         GamePlatform::PlayStation2 => linux_console_launcher(title, iso_file.unwrap_or(""), &["pcsx2-qt", "pcsx2", "retroarch"]),
@@ -652,17 +728,20 @@ fn linux_launcher(title: &str, slug: &str, info: &GameInfo, iso_file: Option<&st
 
 fn linux_console_launcher(title: &str, iso_file: &str, emulators: &[&str]) -> String {
     let list = emulators.join(" ");
+    let title_q = sh_quote(title);
+    let iso_q = sh_quote(iso_file);
     format!(
         "#!/usr/bin/env bash\n\
          set -euo pipefail\n\
+         TITLE={title_q}\n\
          DIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\n\
-         ISO=\"$DIR/{iso_file}\"\n\
+         ISO=\"$DIR/\"{iso_q}\n\
          for bin in {list}; do\n\
            if command -v \"$bin\" >/dev/null 2>&1; then\n\
              exec \"$bin\" \"$ISO\" \"$@\"\n\
            fi\n\
          done\n\
-         echo \"Install an emulator ({list}) to play {title}.\" >&2\n\
+         echo \"Install an emulator ({list}) to play $TITLE.\" >&2\n\
          echo \"Disc image: $ISO\" >&2\n\
          exit 1\n"
     )
@@ -1175,6 +1254,7 @@ try {{
             let _ = has_disc_dir;
             format!(
                 r#"$ErrorActionPreference = 'Stop'
+$Title = {title_q}
 $Dir = Split-Path -Parent $MyInvocation.MyCommand.Path
 New-Item -ItemType Directory -Force -Path (Join-Path $Dir "dos-drive") | Out-Null
 $candidates = @(
@@ -1196,7 +1276,7 @@ foreach ($c in $candidates) {{
         exit $LASTEXITCODE
     }}
 }}
-throw "DOSBox is required to play {title}. Install it with: winget install DOSBox.DOSBox"
+throw "DOSBox is required to play $Title. Install it with: winget install DOSBox.DOSBox"
 "#
             )
         }
@@ -1210,6 +1290,7 @@ throw "DOSBox is required to play {title}. Install it with: winget install DOSBo
             };
             format!(
                 r#"$ErrorActionPreference = 'Stop'
+$Title = {title_q}
 $Dir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $IsoPath = Join-Path $Dir {iso_q}
 foreach ($bin in @('{emu}', 'retroarch.exe')) {{
@@ -1219,7 +1300,7 @@ foreach ($bin in @('{emu}', 'retroarch.exe')) {{
         exit $LASTEXITCODE
     }}
 }}
-throw "Install an emulator ({emu} or RetroArch) to play {title}. Disc image: $IsoPath"
+throw "Install an emulator ({emu} or RetroArch) to play $Title. Disc image: $IsoPath"
 "#
             )
         }
@@ -1362,6 +1443,95 @@ mod tests {
 
         let mut photos = FakeDisc::new("PHOTOS_2004").file("IMG_0001.JPG", b"jpeg");
         assert!(detect(&mut photos, false).is_none());
+    }
+
+    #[test]
+    fn driver_and_software_discs_are_not_games() {
+        let mut driver = FakeDisc::new("HP_DRIVERS")
+            .file("autorun.inf", "[Autorun]\r\nopen=setup.exe\r\n")
+            .file("setup.exe", fake_pe())
+            .file("drivers/hpprint.inf", "[Version]")
+            .file("drivers/hpprint.cat", b"cat")
+            .file("data1.cab", b"cab");
+        assert!(detect(&mut driver, false).is_none());
+
+        // An installer with nothing that games ship is software, not a game.
+        let mut office = FakeDisc::new("OFFICE")
+            .file("autorun.inf", "[Autorun]\r\nopen=setup.exe\r\n")
+            .file("setup.exe", fake_pe())
+            .file("setup.ini", "[Startup]\r\nAppName=Office Suite\r\n")
+            .file("office.msi", b"msi");
+        assert!(detect(&mut office, false).is_none());
+
+        // A lone DOS tool is not a DOS game.
+        let mut mz = vec![0u8; 64];
+        mz[0..2].copy_from_slice(b"MZ");
+        let mut tool = FakeDisc::new("FIRMWARE").file("flash.exe", mz);
+        assert!(detect(&mut tool, false).is_none());
+    }
+
+    #[test]
+    fn counts_files_below_the_detection_depth() {
+        let mut disc = FakeDisc::new("DEEP")
+            .file("setup.exe", fake_pe())
+            .file("movies/intro.bik", b"bik")
+            .file("data/levels/world1/zone/a/b.dat", b"x")
+            .file("data/levels/world1/zone/a/c.dat", b"x");
+        let found = detect(&mut disc, false).expect("should detect game disc");
+        assert_eq!(found.info.files, 4);
+    }
+
+    #[test]
+    fn detects_gamecube_and_wii_headers() {
+        let mut header = vec![0u8; 0x400];
+        header[0..6].copy_from_slice(b"GALE01");
+        header[0x1C..0x20].copy_from_slice(&0xC233_9F3Du32.to_be_bytes());
+        header[0x20..0x30].copy_from_slice(b"Some Cube Game\0\0");
+        let found = detect_nintendo(&header).expect("gamecube");
+        assert_eq!(found.info.platform, GamePlatform::GameCube);
+        assert_eq!(found.title, "Some Cube Game");
+        assert_eq!(found.info.volume_label, "GALE01");
+
+        let mut wii = vec![0u8; 0x400];
+        wii[0x18..0x1C].copy_from_slice(&0x5D1C_9EA3u32.to_be_bytes());
+        assert_eq!(detect_nintendo(&wii).unwrap().info.platform, GamePlatform::Wii);
+        assert!(detect_nintendo(&[0u8; 0x400]).is_none());
+    }
+
+    #[test]
+    fn disc_names_are_quoted_in_every_launcher() {
+        let evil = "Bad $(touch /tmp/pwned) `id` \"Game\"\nExec=evil";
+        for platform in [GamePlatform::DosPc, GamePlatform::PlayStation2, GamePlatform::WindowsPc] {
+            let dir = std::env::temp_dir().join(format!("mrr-game-quote-test-{}-{platform:?}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let info = GameInfo { platform, volume_label: evil.into(), executable: Some("game.exe".into()), ..Default::default() };
+            write_bundle(&dir, evil, &info, Some("x.iso"), false, None).unwrap();
+            let sh = std::fs::read_to_string(dir.join("play.sh")).unwrap();
+            // Every occurrence sits inside a single-quoted assignment, never in double quotes.
+            for line in sh.lines().filter(|l| l.contains("$(touch")) {
+                let var = line.split_once("='").map(|(v, _)| v).unwrap_or("");
+                assert!(!var.is_empty() && var.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'), "unquoted in play.sh: {line}");
+            }
+            #[cfg(unix)]
+            {
+                let parsed = std::process::Command::new("bash").arg("-n").arg(dir.join("play.sh")).status();
+                assert!(parsed.is_ok_and(|s| s.success()), "play.sh does not parse");
+            }
+            let ps1 = std::fs::read_to_string(dir.join("Play.ps1")).unwrap();
+            assert!(ps1.starts_with('\u{feff}'));
+            for line in ps1.lines().filter(|l| l.contains("$(touch")) {
+                assert!(line.starts_with("$Title = '"), "unquoted in Play.ps1: {line}");
+            }
+            let desktop = std::fs::read_dir(&dir).unwrap().flatten().find(|e| e.path().extension().is_some_and(|x| x == "desktop")).unwrap();
+            let desktop = std::fs::read_to_string(desktop.path()).unwrap();
+            assert_eq!(desktop.lines().filter(|l| l.starts_with("Exec=")).count(), 1);
+            if platform == GamePlatform::DosPc {
+                let conf = std::fs::read_to_string(dir.join("dosbox.conf")).unwrap();
+                assert!(!conf.contains("Exec=evil\r\n") || conf.lines().all(|l| !l.starts_with("Exec=")));
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

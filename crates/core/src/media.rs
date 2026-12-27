@@ -58,6 +58,16 @@ impl GamePlatform {
         }
     }
 
+    /// Consoles boot from a disc image in an emulator, never from loose files.
+    pub fn is_console(self) -> bool {
+        matches!(self, Self::PlayStation | Self::PlayStation2 | Self::Psp | Self::GameCube | Self::Wii)
+    }
+
+    /// GameCube and Wii discs, which have no PC-readable filesystem.
+    pub fn is_nintendo(self) -> bool {
+        matches!(self, Self::GameCube | Self::Wii)
+    }
+
     pub fn runtime_hint(self) -> &'static str {
         match self {
             Self::WindowsPc => "Runs natively on Windows and via Wine on Linux",

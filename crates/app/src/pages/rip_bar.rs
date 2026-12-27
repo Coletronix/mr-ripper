@@ -77,7 +77,10 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
         let file = spec.as_ref().and_then(|spec| match &spec.work {
             Work::Video { titles, format } => titles.first().map(|t| format!("{}.{}", t.file_stem, format.extension())),
             Work::Game { name, .. } => {
-                let folder = mrr_engine::naming::sanitize_component(if name.trim().is_empty() { "Game" } else { name });
+                // The same name the rip will use, including a " (2)" when the folder exists.
+                let folder = mrr_engine::game::folder_name(name, &spec.disc.name);
+                let path = mrr_engine::naming::unique_path(&spec.out_dir.join(&folder));
+                let folder = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(folder);
                 Some(format!("{folder}/  (ISO + Play.bat + play.sh)"))
             }
             _ => None,
@@ -106,8 +109,9 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
     });
     let label = if running { if data { "Being backed up" } else { "Being ripped" }.to_owned() } else { label };
     let ready = spec.is_some() && readable && !running;
-    // Under the main button: the other thing to do with a film disc.
-    let other = !cd && !game && !data && app.state.tab().is_some_and(|tab| tab.is_drive());
+    // Under the main button: the other thing to do with a film or game disc. A game disc keeps
+    // it because detection can mistake a software disc for a game.
+    let other = !cd && !data && app.state.tab().is_some_and(|tab| tab.is_drive());
     let top = rect.top() + if other { 16.0 } else { 28.0 };
     let place = Rect::from_min_size(pos2(rect.right() - 26.0 - button_width, top), vec2(button_width, 44.0));
     if ui.put(place, |ui: &mut Ui| primary_button(ui, icons::DOWNLOAD, &label, place.size(), ready)).clicked() {

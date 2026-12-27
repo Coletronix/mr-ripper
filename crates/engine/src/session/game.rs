@@ -2,7 +2,7 @@
 use super::{Context, Meter, WorkDir, backup, open};
 use crate::game;
 use crate::job::Phase;
-use crate::naming::{sanitize_component, unique_path};
+use crate::naming::unique_path;
 use crate::settings::GameFormat;
 use crate::tools::run_capture;
 use mrr_core::{CancelToken, DiscFs, Error, Event, EventSink, GameInfo, Result, SECTOR, Source};
@@ -26,9 +26,16 @@ pub fn run(context: &Context<'_>, format: GameFormat, requested_name: &str) -> R
     } else {
         "Game"
     };
-    let safe_name = sanitize_component(raw_name);
-    let extract_files = format == GameFormat::PlayableBundle;
+    let safe_name = game::folder_name(requested_name, &disc.name);
     let from_folder = matches!(context.source(), Source::Folder(_));
+    if from_folder && info.platform.is_console() {
+        return Err(Error::other(format!(
+            "{} discs boot only from a disc image, and a folder of files cannot be made into one. Rip from the disc or an ISO image instead.",
+            info.platform.label()
+        )));
+    }
+    // GameCube and Wii discs have no filesystem to extract.
+    let extract_files = format == GameFormat::PlayableBundle && !info.platform.is_nintendo();
 
     let needed = if extract_files && !from_folder { disc.bytes.saturating_mul(2) } else { disc.bytes };
     context.need_space(needed)?;
@@ -115,13 +122,14 @@ fn run_inner(
         {
             job.begin_step(3);
             job.send(Event::Step { name: "Extracting files for Linux & Windows".into() });
-            match open::files(&Source::Iso(iso.clone())) {
-                Ok(mut fs) => {
-                    let disc_dir = out_dir.join("disc");
-                    extract_disc_fs(&mut *fs, &disc_dir, bytes, job, &job.cancel)?;
-                    has_disc_dir = true;
-                }
+            let disc_dir = out_dir.join("disc");
+            // The ISO is complete by now, so a file that will not extract must not cost the
+            // whole rip: the launchers fall back to mounting the ISO.
+            match open::files(&Source::Iso(iso.clone())).and_then(|mut fs| extract_disc_fs(&mut *fs, &disc_dir, bytes, job, &job.cancel)) {
+                Ok(()) => has_disc_dir = true,
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
                 Err(error) => {
+                    let _ = std::fs::remove_dir_all(&disc_dir);
                     job.warn(&format!("Could not extract files from the ISO ({error}); launchers will mount the ISO directly"));
                 }
             }
@@ -165,11 +173,9 @@ fn extract_icon(
     let ico_bytes = if has_disc_dir {
         let mut fs = mrr_core::FolderFs::new(out_dir.join("disc"));
         fs.read(rel).ok()?
-    } else if let Some(iso) = iso_path {
-        let mut fs = open::files(&Source::Iso(iso.to_owned())).ok()?;
-        fs.read(rel).ok()?
     } else {
-        return None;
+        let mut fs = open::files(&Source::Iso(iso_path?.to_owned())).ok()?;
+        fs.read(rel).ok()?
     };
     let ico_path = out_dir.join("icon.ico");
     let mut ico_file = File::create(&ico_path).ok()?;
