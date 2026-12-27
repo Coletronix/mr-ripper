@@ -7,7 +7,7 @@ use mrr_engine::film::{Candidate, Film, tmdb::Tmdb};
 use mrr_engine::job::{JobSpec, TitlePick, Work};
 use mrr_engine::queue::{Queue, Resources};
 use mrr_engine::session::{self, Scan};
-use mrr_engine::settings::{AudioFormat, Settings, VideoFormat};
+use mrr_engine::settings::{AudioFormat, GameFormat, Settings, VideoFormat};
 use mrr_engine::tools::Tools;
 use mrr_engine::watch::{self, DriveStatus, TrayState};
 use mrr_engine::{names, picks};
@@ -495,6 +495,9 @@ impl State {
                 self.add_tab(source.clone(), drive.name.clone(), drive.model.clone(), TabState::Empty { tray_open: false });
                 if let Some(tab) = self.tabs.pop() {
                     self.tabs.insert(at, tab);
+                    if self.tabs.len() > 1 && at <= self.active {
+                        self.active += 1;
+                    }
                 }
                 at
             });
@@ -691,10 +694,18 @@ impl State {
     }
 
     pub fn output_dir(&self, kind: DiscKind) -> &Path {
-        if kind == DiscKind::AudioCd { &self.settings.music_dir } else { &self.settings.video_dir }
+        match kind {
+            DiscKind::AudioCd => &self.settings.music_dir,
+            DiscKind::Game => &self.settings.games_dir,
+            _ => &self.settings.video_dir,
+        }
     }
     fn output_dir_mut(&mut self, kind: DiscKind) -> &mut PathBuf {
-        if kind == DiscKind::AudioCd { &mut self.settings.music_dir } else { &mut self.settings.video_dir }
+        match kind {
+            DiscKind::AudioCd => &mut self.settings.music_dir,
+            DiscKind::Game => &mut self.settings.games_dir,
+            _ => &mut self.settings.video_dir,
+        }
     }
 
     /// The job the current choices of a tab describe.
@@ -706,6 +717,8 @@ impl State {
             Work::Backup
         } else if disc.kind == DiscKind::AudioCd {
             Work::Audio { tracks: selection.tracks.iter().copied().collect(), album: selection.album.clone(), format: self.settings.audio_format }
+        } else if disc.kind == DiscKind::Game {
+            Work::Game { format: self.settings.game_format, name: selection.name.clone() }
         } else {
             let picked: Vec<_> = disc.titles.iter().filter(|t| selection.titles.contains(&t.id)).collect();
             let stems = names::video_stems(&self.settings, disc, &picked, &selection.name, &selection.year);
@@ -723,14 +736,14 @@ impl State {
         let empty = match &work {
             Work::Video { titles, .. } => titles.is_empty(),
             Work::Audio { tracks, .. } => tracks.is_empty(),
-            Work::Backup => false,
+            Work::Game { .. } | Work::Backup => false,
         };
         let mut disc = disc.clone();
         let out_dir = if backup { &self.settings.backup_dir } else { self.output_dir(disc.kind) }.to_owned();
-        if disc.kind != DiscKind::AudioCd && !selection.name.trim().is_empty() {
+        if !matches!(disc.kind, DiscKind::AudioCd | DiscKind::Game) && !selection.name.trim().is_empty() {
             disc.name = names::with_year(&selection.name, &selection.year);
         }
-        let film = selection.film.clone().filter(|_| !backup && self.settings.film_database().is_some());
+        let film = selection.film.clone().filter(|_| !backup && disc.kind.is_video() && self.settings.film_database().is_some());
         (!empty).then(|| JobSpec { source: tab.source.clone(), disc, work, out_dir, film })
     }
 
@@ -758,6 +771,12 @@ impl State {
                 AudioFormat::Opus => 0.115,
             };
             return (sectors as f64 * 2352.0 * ratio) as u64;
+        }
+        if disc.kind == DiscKind::Game {
+            return match self.settings.game_format {
+                GameFormat::PlayableBundle => disc.bytes.saturating_mul(2),
+                GameFormat::IsoWithLaunchers => disc.bytes,
+            };
         }
         let bytes: u64 = disc.titles.iter().filter(|t| selection.titles.contains(&t.id)).map(|t| t.bytes).sum();
         let ratio = match self.settings.video_format {

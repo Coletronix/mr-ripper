@@ -5,7 +5,7 @@ use mrr_engine::job::{Job, JobSpec, JobState, Phase, TitlePick, Work};
 use mrr_engine::queue::{Queue, Resources};
 use mrr_engine::session::{self, Scan};
 use mrr_engine::makemkv_status;
-use mrr_engine::settings::{AudioFormat, EngineChoice, Names, Settings, VideoFormat};
+use mrr_engine::settings::{AudioFormat, EngineChoice, GameFormat, Names, Settings, VideoFormat};
 use mrr_engine::setup::{self, Elevate, Part, System, Way};
 use mrr_engine::tools::Tools;
 use mrr_engine::watch::{self, DriveStatus};
@@ -16,11 +16,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const HELP: &str = "\
-mrrip - rip DVDs, Blu-rays, 4K discs and audio CDs
+mrrip - rip DVDs, Blu-rays, 4K discs, audio CDs and ROM game discs
 
   mrrip drives                 list the drives
   mrrip scan [SOURCE]          show what is on a disc (--json for programs)
-  mrrip rip [SOURCE]           rip the film, every episode, or the album
+  mrrip rip [SOURCE]           rip the film, every episode, the album, or the game
   mrrip backup [SOURCE]        copy the whole disc, to rip from later
   mrrip backups                list those copies; rip one with: mrrip rip PATH
   mrrip eject [DRIVE]          open the tray
@@ -33,8 +33,8 @@ SOURCE is a drive, a disc image or a folder; the first drive when left out.
 
   -o, --out DIR                where files go
   -t, --title N[,N]            rip these titles (or CD tracks)
-  -f, --format NAME            mkv hevc h264 av1, or flac alac wav mp3 aac opus
-      --name TEXT              the film's or show's name for file names
+  -f, --format NAME            mkv hevc h264 av1, flac alac wav mp3 aac opus, or bundle iso
+      --name TEXT              the film's, show's, or game's name for file names
       --year YEAR
       --jellyfin               name films the way Jellyfin likes: Film (2018) - DVD.mkv
                                with a note of which film it is, from which Jellyfin gets the rest;
@@ -134,7 +134,15 @@ fn clock(time: Duration) -> String {
 }
 
 fn size(bytes: u64) -> String {
-    if bytes < 1_000_000_000 { format!("{:.1} MB", bytes as f64 / 1e6) } else { format!("{:.1} GB", bytes as f64 / 1e9) }
+    if bytes < 1_000 {
+        format!("{bytes} B")
+    } else if bytes < 1_000_000 {
+        format!("{:.1} kB", bytes as f64 / 1e3)
+    } else if bytes < 1_000_000_000 {
+        format!("{:.1} MB", bytes as f64 / 1e6)
+    } else {
+        format!("{:.1} GB", bytes as f64 / 1e9)
+    }
 }
 
 fn print_scan(scan: &Scan) {
@@ -162,6 +170,27 @@ fn print_scan(scan: &Scan) {
             };
             println!("{}", format!("       {:>2} {} {}", s.index, line.trim_end(), s.note).trim_end());
         }
+    }
+    if disc.kind == DiscKind::Game
+        && let Some(game) = &disc.game
+    {
+        println!("Platform: {}  ({} files)", game.platform.label(), game.files);
+        if !game.volume_label.is_empty() {
+            println!("Volume:   {}", game.volume_label);
+        }
+        if let Some(installer) = &game.installer {
+            println!("Setup:    {installer}");
+        }
+        if let Some(autorun) = &game.autorun {
+            println!("Autorun:  {autorun}");
+        }
+        if let Some(exe) = &game.executable {
+            println!("Program:  {exe}");
+        }
+        if !game.win_compat.is_empty() {
+            println!("Compat:   {}", game.win_compat);
+        }
+        println!("Playable: {}", game.platform.runtime_hint());
     }
     if disc.kind == DiscKind::AudioCd {
         if let Some(album) = scan.albums.first() {
@@ -212,16 +241,34 @@ fn follow(job: &Job) -> Phase {
 
 fn job(args: &Args, settings: &mut Settings, scan: &Scan, source: Source) -> Result<JobSpec, String> {
     let disc = &scan.disc;
-    let film = if args.words[0] == "rip" { film(args, settings, disc)? } else { None };
+    let game = disc.kind == DiscKind::Game;
+    let film = if args.words[0] == "rip" && !game { film(args, settings, disc)? } else { None };
     let named = film.as_ref().map(|film| (film.title.clone(), film.year().to_owned()));
     let (name, year) = named.unwrap_or_else(|| (args.name.clone().unwrap_or_else(|| disc.name.clone()), args.year.clone()));
     let audio = disc.kind == DiscKind::AudioCd;
     let backup = args.words[0] == "backup";
-    let usual = if backup { &settings.backup_dir } else if audio { &settings.music_dir } else { &settings.video_dir };
+    let usual = if backup {
+        &settings.backup_dir
+    } else if audio {
+        &settings.music_dir
+    } else if game {
+        &settings.games_dir
+    } else {
+        &settings.video_dir
+    };
     let out_dir = args.out.clone().unwrap_or_else(|| usual.clone());
     let unknown = |name: &str| format!("{name} is not a format for this disc");
     let work = if backup {
         Work::Backup
+    } else if game {
+        if let Some(name) = &args.format {
+            settings.game_format = match name.as_str() {
+                "bundle" | "playable" | "full" => GameFormat::PlayableBundle,
+                "iso" | "image" => GameFormat::IsoWithLaunchers,
+                _ => return Err(unknown(name)),
+            };
+        }
+        Work::Game { format: settings.game_format, name: name.clone() }
     } else if audio {
         if let Some(name) = &args.format {
             settings.audio_format = AudioFormat::ALL.into_iter().find(|f| f.label().to_lowercase().starts_with(name.as_str())).ok_or(unknown(name))?;
@@ -323,7 +370,13 @@ fn run() -> Result<(), String> {
         }
         Some("tools") => {
             let tools = Tools::detect(&settings.tool_paths);
-            for (name, tool) in [("ffmpeg", &tools.ffmpeg), ("ffprobe", &tools.ffprobe), ("MakeMKV", &tools.makemkvcon)] {
+            for (name, tool) in [
+                ("ffmpeg", &tools.ffmpeg),
+                ("ffprobe", &tools.ffprobe),
+                ("MakeMKV", &tools.makemkvcon),
+                ("Wine", &tools.wine),
+                ("DOSBox", &tools.dosbox),
+            ] {
                 println!("{name:<10} {}", tool.as_ref().map_or("not found".into(), |t| format!("{} ({})", t.path.display(), t.version)));
             }
             for (name, found) in [("libdvdcss", tools.libdvdcss), ("libbluray", tools.libbluray), ("libaacs", tools.libaacs)] {

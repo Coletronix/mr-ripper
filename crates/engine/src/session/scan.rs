@@ -19,6 +19,9 @@ pub fn scan(source: &Source, settings: &Settings, tools: &Tools, sink: &dyn Even
     let mut aacs = false;
     let mut css = false;
     let mut sectors = 0;
+    // A mixed-mode CD (data track first, then audio): kept so that it is still read as an
+    // audio CD when its data track turns out not to hold a game.
+    let mut mixed_toc: Option<Toc> = None;
     match source {
         Source::Drive(path) => {
             if let Some(need) = setup::drive_need(path) {
@@ -29,21 +32,39 @@ pub fn scan(source: &Source, settings: &Settings, tools: &Tools, sink: &dyn Even
             let profile = drive.profile()?;
             if profile.is_cd() {
                 let toc = drive.toc()?;
-                if toc.entries.iter().any(|e| e.is_audio()) {
+                let has_audio = toc.entries.iter().any(|e| e.is_audio());
+                let first_is_data = toc.entries.first().is_some_and(|e| !e.is_audio());
+                if has_audio && !first_is_data {
                     return audio_cd(&mut drive, toc, settings, sink, cancel);
+                }
+                if has_audio {
+                    mixed_toc = Some(toc);
                 }
             }
             aacs = profile.is_bd() && drive.blu_ray_has_aacs().ok().flatten() == Some(true);
             css = profile.is_dvd() && drive.dvd_has_css().ok().flatten() == Some(true);
             sectors = drive.sector_count();
         }
-        Source::Iso(path) => sectors = std::fs::metadata(path).map_err(|e| Error::other(format!("{}: {e}", path.display())))?.len() / SECTOR as u64,
+        Source::Iso(path) => {
+            sectors = std::fs::metadata(path).map_err(|e| Error::other(format!("{}: {e}", path.display())))?.len() / SECTOR as u64;
+            if let Some(scan) = nintendo_image(path, sectors) {
+                return Ok(scan);
+            }
+        }
         Source::Folder(_) => {}
     }
     cancel.check()?;
 
     step("Reading the disc's files");
-    let mut fs = open::files(source).map_err(|error| match (source, error) {
+    let opened = open::files(source);
+    if opened.is_err()
+        && let (Some(toc), Source::Drive(path)) = (mixed_toc.take(), source)
+    {
+        // The data track has no filesystem we read: the audio tracks are still there.
+        let mut drive = Drive::open(path)?;
+        return audio_cd(&mut drive, toc, settings, sink, cancel);
+    }
+    let mut fs = opened.map_err(|error| match (source, error) {
         (Source::Iso(path), Error::Malformed(reason)) => {
             sink.info(&reason);
             Error::other(format!("{} is not a disc image", path.display()))
@@ -56,8 +77,24 @@ pub fn scan(source: &Source, settings: &Settings, tools: &Tools, sink: &dyn Even
         blu_ray(&mut disc, fs, source, aacs, settings, tools, sink, cancel)?;
     } else if fs.exists("VIDEO_TS/VIDEO_TS.IFO") || fs.exists("VIDEO_TS/VIDEO_TS.BUP") {
         dvd(&mut disc, fs, source, css, settings, tools, sink, cancel)?;
+    } else if let Some(detected) = crate::game::detect(&mut *fs, mixed_toc.is_some()) {
+        disc.kind = DiscKind::Game;
+        disc.name = detected.title;
+        disc.game = Some(detected.info);
+        disc.engine = "native".into();
+        disc.protection.readable = true;
+        if disc.bytes == 0
+            && let Source::Folder(path) = source
+        {
+            disc.bytes = folder_bytes(path);
+        }
+        return Ok(Scan { disc, ..Default::default() });
     } else if let Source::Folder(path) = source {
-        return Err(Error::other(format!("{} is not a disc folder; it should hold VIDEO_TS or BDMV", path.display())));
+        return Err(Error::other(format!("{} is not a disc folder; it should hold VIDEO_TS, BDMV, or a game disc", path.display())));
+    } else if let (Some(toc), Source::Drive(path)) = (mixed_toc, source) {
+        drop(fs);
+        let mut drive = Drive::open(path)?;
+        return audio_cd(&mut drive, toc, settings, sink, cancel);
     } else {
         disc.kind = DiscKind::Data;
         disc.engine = "native".into();
@@ -75,6 +112,39 @@ pub fn scan(source: &Source, settings: &Settings, tools: &Tools, sink: &dyn Even
         return Err(Error::NotFound("anything to play".into()));
     }
     Ok(Scan { disc, ..Default::default() })
+}
+
+/// A GameCube or Wii disc image, known by the magic number in its header.
+fn nintendo_image(path: &std::path::Path, sectors: u64) -> Option<Scan> {
+    use std::io::Read;
+    let mut header = [0u8; 0x400];
+    let mut file = std::fs::File::open(path).ok()?;
+    file.read_exact(&mut header).ok()?;
+    let detected = crate::game::detect_nintendo(&header)?;
+    let disc = Disc {
+        kind: DiscKind::Game,
+        label: detected.info.volume_label.clone(),
+        name: detected.title,
+        sectors,
+        bytes: sectors * SECTOR as u64,
+        game: Some(detected.info),
+        engine: "native".into(),
+        protection: Protection { readable: true, ..Default::default() },
+        ..Default::default()
+    };
+    Some(Scan { disc, ..Default::default() })
+}
+
+fn folder_bytes(path: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else { return 0 };
+    entries
+        .flatten()
+        .map(|e| match e.metadata() {
+            Ok(meta) if meta.is_dir() => folder_bytes(&e.path()),
+            Ok(meta) => meta.len(),
+            Err(_) => 0,
+        })
+        .sum()
 }
 
 /// A disc that was just put in needs some seconds to spin up.

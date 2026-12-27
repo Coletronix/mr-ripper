@@ -13,7 +13,7 @@ const CHUNK: u64 = 128;
 const MAX_BAD: u64 = 20_000;
 
 /// Copies every sector, zeroing the ones that cannot be read. Returns how many those were.
-fn image(reader: &mut dyn SectorReader, out: &mut dyn Write, sink: &dyn EventSink, cancel: &CancelToken) -> Result<u64> {
+pub(super) fn image(reader: &mut dyn SectorReader, out: &mut dyn Write, sink: &dyn EventSink, cancel: &CancelToken) -> Result<u64> {
     let total = reader.sector_count();
     let mut buffer = vec![0; CHUNK as usize * SECTOR];
     let mut meter = Meter::new();

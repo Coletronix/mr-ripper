@@ -8,7 +8,7 @@ use crate::{icons, kit};
 use eframe::egui::{self, Align, Layout, Rect, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use mrr_core::DiscKind;
 use mrr_engine::job::Work;
-use mrr_engine::settings::{AudioFormat, VideoFormat};
+use mrr_engine::settings::{AudioFormat, GameFormat, VideoFormat};
 
 pub const HEIGHT: f32 = 104.0;
 
@@ -20,7 +20,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
     let Some(TabState::Ready { scan, selection }) = app.state.tab().map(|t| &t.state) else { return };
     let kind = scan.disc.kind;
     let film = scan.disc.main_title().is_some_and(|t| t.main && selection.titles.len() == 1 && selection.titles.contains(&t.id));
-    let (cd, data) = (kind == DiscKind::AudioCd, matches!(kind, DiscKind::Data | DiscKind::Unknown));
+    let (cd, game, data) = (kind == DiscKind::AudioCd, kind == DiscKind::Game, matches!(kind, DiscKind::Data | DiscKind::Unknown));
     let count = if cd { selection.tracks.len() } else { selection.titles.len() };
     let readable = scan.disc.protection.readable;
     let size = if data { scan.disc.bytes } else { app.state.estimate(index) };
@@ -42,12 +42,15 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
     let narrow = rect.width() < 760.0;
     if !data {
         ui.vertical(|ui| {
-            ui.set_width(if narrow { 160.0 } else { 210.0 });
+            ui.set_width(if narrow { 160.0 } else { 220.0 });
             ui.spacing_mut().item_spacing.y = 5.0;
             caption(ui, "Format", "", tokens.dim);
             if cd {
                 let options = AudioFormat::ALL.map(|f| (f, f.label(), f.note()));
                 choice(ui, "audio format", &mut app.state.settings.audio_format, &options);
+            } else if game {
+                let options = GameFormat::ALL.map(|f| (f, f.label(), f.note()));
+                choice(ui, "game format", &mut app.state.settings.game_format, &options);
             } else {
                 let options = VideoFormat::ALL.map(|f| (f, f.label(), f.note()));
                 choice(ui, "video format", &mut app.state.settings.video_format, &options);
@@ -73,6 +76,13 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
         }
         let file = spec.as_ref().and_then(|spec| match &spec.work {
             Work::Video { titles, format } => titles.first().map(|t| format!("{}.{}", t.file_stem, format.extension())),
+            Work::Game { name, .. } => {
+                // The same name the rip will use, including a " (2)" when the folder exists.
+                let folder = mrr_engine::game::folder_name(name, &spec.disc.name);
+                let path = mrr_engine::naming::unique_path(&spec.out_dir.join(&folder));
+                let folder = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(folder);
+                Some(format!("{folder}/  (ISO + Play.bat + play.sh)"))
+            }
             _ => None,
         });
         if let Some(file) = file {
@@ -85,12 +95,13 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
             }
         }
     });
-    let label = match (cd, count) {
+    let label = match (cd, game, count) {
         _ if data => "Back up disc".to_owned(),
-        (_, 0) => "Nothing ticked".to_owned(),
-        (true, n) => format!("Rip {n} track{}", if n == 1 { "" } else { "s" }),
-        (false, _) if film => "Rip the film".to_owned(),
-        (false, n) => format!("Rip {n} title{}", if n == 1 { "" } else { "s" }),
+        (_, true, _) => "Rip the game".to_owned(),
+        (_, _, 0) => "Nothing ticked".to_owned(),
+        (true, _, n) => format!("Rip {n} track{}", if n == 1 { "" } else { "s" }),
+        (false, _, _) if film => "Rip the film".to_owned(),
+        (false, _, n) => format!("Rip {n} title{}", if n == 1 { "" } else { "s" }),
     };
     // Pressing twice would only make a second copy.
     let running = spec.as_ref().is_some_and(|spec| {
@@ -98,7 +109,8 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
     });
     let label = if running { if data { "Being backed up" } else { "Being ripped" }.to_owned() } else { label };
     let ready = spec.is_some() && readable && !running;
-    // Under the main button: the other thing to do with a film disc.
+    // Under the main button: the other thing to do with a film or game disc. A game disc keeps
+    // it because detection can mistake a software disc for a game.
     let other = !cd && !data && app.state.tab().is_some_and(|tab| tab.is_drive());
     let top = rect.top() + if other { 16.0 } else { 28.0 };
     let place = Rect::from_min_size(pos2(rect.right() - 26.0 - button_width, top), vec2(button_width, 44.0));

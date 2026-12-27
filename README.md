@@ -15,6 +15,9 @@ or a tagged album. For Linux, Windows and macOS, written in Rust.
   and forced flags. Or it makes H.264, HEVC or AV1 files, on the graphics card when there is a fitting one.
 - **Takes CDs seriously.** Doubtful sectors are read again, results are checked against AccurateRip, and names and
   covers come from CD-Text and MusicBrainz. FLAC, ALAC, WAV, MP3, AAC or Opus, with a cue sheet and a log.
+- **Rips ROM game discs for Windows and Linux.** Detects PC (Windows/DOS) and console ROM discs, copies the full disc to
+  ISO (with fsync durability and size verification), extracts disc files for mount-free Linux play, and generates
+  portable `Play.bat` / `Play.ps1` (Windows) and `play.sh` / `.desktop` (Linux via Wine/DOSBox/emulators) launchers.
 - **Backs up whole discs** to rip from later, without the disc. Backups stay listed, and folders of backups made with
   MakeMKV can be added to the list.
 - **Names films for Jellyfin** if you want: `Film (2018)/Film (2018) - DVD.mkv`, extras in an `Extras` folder
@@ -60,6 +63,7 @@ mrrip drives                     list the drives
 mrrip scan                       show what is on the disc
 mrrip rip -o ~/Films -f hevc     rip the film as HEVC
 mrrip rip film.iso --title 1,3   rip two titles of an image
+mrrip rip -o ~/Games -f bundle   rip a ROM game disc for Windows & Linux
 mrrip backup                     back up the whole disc, to rip from later
 mrrip backups                    list the backups
 mrrip rip --jellyfin --year 2018 name the film the way Jellyfin likes

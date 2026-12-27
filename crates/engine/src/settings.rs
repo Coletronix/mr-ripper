@@ -83,6 +83,31 @@ impl AudioFormat {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GameFormat {
+    /// Disc image plus extracted disc files and Windows/Linux launchers (no root/mount needed on Linux).
+    #[default]
+    PlayableBundle,
+    /// Disc image plus Windows/Linux launchers (smaller; mounts the ISO when launching).
+    IsoWithLaunchers,
+}
+
+impl GameFormat {
+    pub const ALL: [Self; 2] = [Self::PlayableBundle, Self::IsoWithLaunchers];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PlayableBundle => "Playable bundle (Win + Linux)",
+            Self::IsoWithLaunchers => "ISO + launchers (smaller)",
+        }
+    }
+    pub fn note(self) -> &'static str {
+        match self {
+            Self::PlayableBundle => "ISO image, extracted disc files, and ready-to-run Windows & Linux launchers",
+            Self::IsoWithLaunchers => "ISO image with Windows & Linux launchers that mount the image on play",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CdMode {
     Fast,
     #[default]
@@ -121,6 +146,7 @@ impl Names {
 pub struct Settings {
     pub video_dir: PathBuf,
     pub music_dir: PathBuf,
+    pub games_dir: PathBuf,
     /// Where copies of whole discs go.
     pub backup_dir: PathBuf,
     /// More folders to look for such copies in. Nothing is written there.
@@ -130,6 +156,7 @@ pub struct Settings {
     pub video_quality: Option<u8>,
     pub hardware_encoding: bool,
     pub audio_format: AudioFormat,
+    pub game_format: GameFormat,
     pub movie_template: String,
     pub episode_template: String,
     /// For titles ripped together with the film they belong to.
@@ -169,10 +196,12 @@ impl Default for Settings {
             backup_dir: home.join(videos).join("Disc backups"),
             backup_folders: Vec::new(),
             music_dir: home.join("Music"),
+            games_dir: home.join("Games"),
             video_format: VideoFormat::default(),
             video_quality: None,
             hardware_encoding: true,
             audio_format: AudioFormat::default(),
+            game_format: GameFormat::default(),
             movie_template: Names::Plain.film().into(),
             episode_template: "{name}/{name} - {title_no:02}".into(),
             extra_template: "{name}/Extras/{film} - Extra {title_no:02}".into(),

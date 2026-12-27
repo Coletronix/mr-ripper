@@ -98,6 +98,7 @@ pub fn paint(painter: &egui::Painter, rect: Rect, picture: &DiscPicture<'_>, tim
         DiscKind::UltraHd => Color32::from_rgb(52, 54, 66),
         DiscKind::BluRay => Color32::from_rgb(70, 86, 122),
         DiscKind::Dvd => Color32::from_rgb(122, 116, 142),
+        DiscKind::Game => Color32::from_rgb(82, 134, 132),
         _ => Color32::from_rgb(142, 150, 158),
     };
     let turn = if picture.spinning { (time * 0.55) as f32 % TAU } else { 0.35 };
