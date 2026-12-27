@@ -1,5 +1,5 @@
 //! The page of one drive or image: what it holds, and the way to rip it.
-use super::{column, film, rip_bar, setup, titles, tracks};
+use super::{column, film, game, rip_bar, setup, titles, tracks};
 use crate::app::App;
 use crate::commands::{self, Command};
 use crate::disc_view::{self, DiscPicture};
@@ -19,7 +19,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     match &tab.state {
         TabState::Empty { tray_open } => {
             let open = *tray_open;
-            message(ui, 0.0, false, if open { "The tray is open" } else { "Put a disc in" }, "DVD, Blu-ray, 4K Ultra HD or audio CD. It is read by itself, nothing is copied until you say so.", |ui| {
+            message(ui, 0.0, false, if open { "The tray is open" } else { "Put a disc in" }, "DVD, Blu-ray, 4K Ultra HD, audio CD or ROM game disc. It is read by itself, nothing is copied until you say so.", |ui| {
                 commands::button(app, ui, Command::Tray);
                 commands::button(app, ui, Command::OpenImage);
             });
@@ -72,8 +72,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
                 match kind {
                     DiscKind::AudioCd => tracks::show(app, ui),
+                    DiscKind::Game => game::show(app, ui),
                     DiscKind::Data | DiscKind::Unknown => {
-                        notice(ui, icons::INFO, t().accent_ink, "There is no film or music on this disc. You can still back up the whole disc to an ISO file.");
+                        notice(ui, icons::INFO, t().accent_ink, "There is no film, music or game on this disc. You can still back up the whole disc to an ISO file.");
                     }
                     _ => titles::show(app, ui),
                 }
@@ -144,7 +145,11 @@ fn header(app: &mut App, ui: &mut Ui) {
                     }
                 });
             });
-            if kind == DiscKind::AudioCd { tracks::fields(app, ui) } else { titles::fields(app, ui) }
+            match kind {
+                DiscKind::AudioCd => tracks::fields(app, ui),
+                DiscKind::Game => game::fields(app, ui),
+                _ => titles::fields(app, ui),
+            }
             if let Some(job) = &job {
                 progress(app, ui, job);
             } else {
@@ -162,6 +167,11 @@ fn facts(app: &App) -> String {
         let tracks: Vec<_> = disc.tracks.iter().filter(|t| t.audio).collect();
         facts.push(format!("{} tracks", tracks.len()));
         facts.push(clock(tracks.iter().map(|t| t.duration()).sum()));
+    } else if disc.kind == DiscKind::Game {
+        if let Some(info) = &disc.game {
+            facts.push(info.platform.label().to_owned());
+        }
+        facts.push(bytes(disc.bytes));
     } else {
         facts.push(bytes(disc.bytes));
         if !disc.protection.schemes.is_empty() {
@@ -186,6 +196,7 @@ fn next_step(app: &mut App, ui: &mut Ui) {
     let format = app.state.settings.video_format;
     let text = match disc.kind {
         DiscKind::AudioCd => format!("Rip makes {} files with names, tags and cover. Untick what you do not want.", app.state.settings.audio_format.label()),
+        DiscKind::Game => "Press Rip the game to save a disc image and ready-to-run launchers for both Windows and Linux.".into(),
         DiscKind::Data | DiscKind::Unknown => String::new(),
         _ => {
             let main: Vec<u32> = disc.titles.iter().filter(|t| t.main && t.duplicate_of.is_none()).map(|t| t.id).collect();
@@ -237,13 +248,16 @@ fn picture(app: &mut App, ui: &Ui, rect: Rect, job: Option<&Job>) {
     }
     let Some(TabState::Ready { scan, selection }) = app.state.tab().map(|t| &t.state) else { return };
     let disc = &scan.disc;
-    let selected: Vec<(u64, u64)> = disc
-        .titles
-        .iter()
-        .filter(|t| selection.titles.contains(&t.id))
-        .flat_map(|t| t.regions.iter().copied())
-        .chain(disc.tracks.iter().filter(|t| selection.tracks.contains(&t.number)).map(|t| (u64::from(t.start_lba), u64::from(t.start_lba + t.sectors))))
-        .collect();
+    let selected: Vec<(u64, u64)> = if matches!(disc.kind, DiscKind::Game | DiscKind::Data) && disc.sectors > 0 {
+        vec![(0, disc.sectors)]
+    } else {
+        disc.titles
+            .iter()
+            .filter(|t| selection.titles.contains(&t.id))
+            .flat_map(|t| t.regions.iter().copied())
+            .chain(disc.tracks.iter().filter(|t| selection.tracks.contains(&t.number)).map(|t| (u64::from(t.start_lba), u64::from(t.start_lba + t.sectors))))
+            .collect()
+    };
     let (mut read, mut head, mut issues) = (Vec::new(), None, Vec::new());
     if let Some(job) = job {
         let state = job.state();

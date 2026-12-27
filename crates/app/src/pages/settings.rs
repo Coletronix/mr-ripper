@@ -298,6 +298,9 @@ fn tools(app: &mut App, ui: &mut Ui) {
     row(app, ui, Part::Ffmpeg, "Writes MKV files, encodes video and music", place(&found.ffmpeg), true);
     row(app, ui, Part::DvdCss, "Reads copy-protected DVDs", None, false);
     row(app, ui, Part::MakeMkv, "Reads copy-protected Blu-ray and 4K discs, and DVDs too", found.makemkvcon.as_ref().and_then(|t| Some(format!("{}, {}", t.version, place(&found.makemkvcon)?))), false);
+    #[cfg(not(windows))]
+    line(ui, "Wine", "Runs ripped Windows PC games on Linux", found.wine.is_some(), false, place(&found.wine).as_deref(), false);
+    line(ui, "DOSBox", "Runs ripped DOS PC games on Windows and Linux", found.dosbox.is_some(), false, place(&found.dosbox).as_deref(), false);
     line(ui, "libbluray and libaacs", "Another way to read Blu-rays, for people who have their own key file", found.libbluray && found.libaacs, false, None, false);
     ui.add_space(6.0);
     if ui.button("Look again").clicked() || changed {

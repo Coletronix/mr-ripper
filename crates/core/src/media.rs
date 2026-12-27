@@ -8,6 +8,7 @@ pub enum DiscKind {
     Dvd,
     BluRay,
     UltraHd,
+    Game,
     Data,
     #[default]
     Unknown,
@@ -20,6 +21,7 @@ impl DiscKind {
             Self::Dvd => "DVD",
             Self::BluRay => "Blu-ray",
             Self::UltraHd => "4K Ultra HD",
+            Self::Game => "Game disc",
             Self::Data => "Data disc",
             Self::Unknown => "Disc",
         }
@@ -27,6 +29,67 @@ impl DiscKind {
     pub fn is_video(self) -> bool {
         matches!(self, Self::Dvd | Self::BluRay | Self::UltraHd)
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GamePlatform {
+    WindowsPc,
+    DosPc,
+    PlayStation,
+    PlayStation2,
+    Psp,
+    GameCube,
+    Wii,
+    #[default]
+    Generic,
+}
+
+impl GamePlatform {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::WindowsPc => "Windows PC game",
+            Self::DosPc => "DOS PC game",
+            Self::PlayStation => "PlayStation game",
+            Self::PlayStation2 => "PlayStation 2 game",
+            Self::Psp => "PSP game",
+            Self::GameCube => "GameCube game",
+            Self::Wii => "Wii game",
+            Self::Generic => "ROM game disc",
+        }
+    }
+
+    pub fn runtime_hint(self) -> &'static str {
+        match self {
+            Self::WindowsPc => "Runs natively on Windows and via Wine on Linux",
+            Self::DosPc => "Runs via DOSBox on both Windows and Linux",
+            Self::PlayStation => "Runs via DuckStation or RetroArch on Windows and Linux",
+            Self::PlayStation2 => "Runs via PCSX2 or RetroArch on Windows and Linux",
+            Self::Psp => "Runs via PPSSPP or RetroArch on Windows and Linux",
+            Self::GameCube | Self::Wii => "Runs via Dolphin on Windows and Linux",
+            Self::Generic => "Disc image with cross-platform launchers",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GameInfo {
+    pub platform: GamePlatform,
+    /// Exact ISO 9660 / UDF volume label, preserved for CD-ROM drive checks.
+    pub volume_label: String,
+    /// Relative path on disc from `autorun.inf` (`open=...`), if present.
+    pub autorun: Option<String>,
+    /// Relative path on disc to a detected installer (e.g. `setup.exe`).
+    pub installer: Option<String>,
+    /// Relative path on disc to a direct-run executable, if any.
+    pub executable: Option<String>,
+    /// Relative path on disc to a disc icon (`.ico` or `.png`).
+    pub icon: Option<String>,
+    /// Recommended Windows compatibility mode (`"win98"`, `"winxp"`, `"win10"`).
+    pub win_compat: String,
+    /// True if the disc also contains CD-DA audio tracks (mixed-mode CD).
+    pub has_audio_tracks: bool,
+    /// Total number of files discovered on the disc.
+    pub files: u64,
 }
 
 /// Where the media comes from.
@@ -104,6 +167,9 @@ pub struct Disc {
     pub titles: Vec<Title>,
     /// Audio CD tracks; empty for video discs.
     pub tracks: Vec<AudioTrack>,
+    /// Game disc metadata when `kind == DiscKind::Game`.
+    #[serde(default)]
+    pub game: Option<GameInfo>,
     /// Which engine scanned it: "native" or "makemkv".
     pub engine: String,
 }

@@ -856,6 +856,7 @@ pub fn build_disc_from_lines(lines: &[RobotLine]) -> Disc {
         protection: Protection { schemes, readable: true, hint: None, needs },
         titles,
         tracks: Vec::new(),
+        game: None,
         engine: "makemkv".to_owned(),
     }
 }

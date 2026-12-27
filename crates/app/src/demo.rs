@@ -65,6 +65,7 @@ pub fn fill(state: &mut State, ripping: bool) {
         protection: Protection { readable: true, ..Default::default() },
         titles,
         tracks: Vec::new(),
+        game: None,
         engine: "native".into(),
     };
     let scan = Scan { disc: disc.clone(), ..Default::default() };

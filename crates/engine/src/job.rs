@@ -1,6 +1,6 @@
 //! What a rip is asked to do, and the state the interface shows while it runs.
 use crate::film::Film;
-use crate::settings::{AudioFormat, VideoFormat};
+use crate::settings::{AudioFormat, GameFormat, VideoFormat};
 use mrr_core::{Album, CancelToken, Disc, Event, EventSink, LogLevel, Progress, Source, TrackVerification};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -21,6 +21,8 @@ pub struct TitlePick {
 pub enum Work {
     Video { titles: Vec<TitlePick>, format: VideoFormat },
     Audio { tracks: Vec<u8>, album: Album, format: AudioFormat },
+    /// Rip a ROM game disc into a playable Windows + Linux package.
+    Game { format: GameFormat, name: String },
     /// A decrypted, playable copy of the whole disc: ISO where possible, else a folder. Named after the disc.
     Backup,
 }
@@ -39,6 +41,7 @@ impl JobSpec {
     pub fn title(&self) -> String {
         match &self.work {
             Work::Audio { album, .. } if !album.title.is_empty() => album.title.clone(),
+            Work::Game { name, .. } if !name.is_empty() => name.clone(),
             _ if self.disc.name.is_empty() => self.disc.kind.label().to_owned(),
             _ => self.disc.name.clone(),
         }
@@ -48,6 +51,7 @@ impl JobSpec {
         match &self.work {
             Work::Video { titles, format } => format!("{} to {}", plural(titles.len(), "title"), format.label()),
             Work::Audio { tracks, format, .. } => format!("{} to {}", plural(tracks.len(), "track"), format.label()),
+            Work::Game { format, .. } => format.label().to_owned(),
             Work::Backup => "Backup of the whole disc".to_owned(),
         }
     }

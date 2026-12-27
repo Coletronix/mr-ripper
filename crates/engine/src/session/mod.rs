@@ -1,6 +1,7 @@
 //! Scanning a source, and running a rip job: what ties the backends together.
 mod audio;
 mod backup;
+mod game;
 mod open;
 mod scan;
 mod video;
@@ -32,6 +33,7 @@ pub fn run(job: &Job, settings: &Settings, tools: &Tools, resources: &Resources)
     match &job.spec.work {
         Work::Video { titles, format } => video::run(&context, titles, *format),
         Work::Audio { tracks, album, format } => audio::run(&context, tracks, album, *format),
+        Work::Game { format, name } => game::run(&context, *format, name),
         Work::Backup => backup::run(&context),
     }
 }

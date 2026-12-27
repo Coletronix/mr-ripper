@@ -32,22 +32,28 @@ impl Tool {
 
 /// Optional user-configured executable overrides.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ToolPaths {
     pub ffmpeg: Option<PathBuf>,
     pub ffprobe: Option<PathBuf>,
     pub makemkvcon: Option<PathBuf>,
     pub mkvmerge: Option<PathBuf>,
     pub flac: Option<PathBuf>,
+    pub wine: Option<PathBuf>,
+    pub dosbox: Option<PathBuf>,
 }
 
 /// External tools and optional runtime libraries discovered on the host.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Tools {
     pub ffmpeg: Option<Tool>,
     pub ffprobe: Option<Tool>,
     pub makemkvcon: Option<Tool>,
     pub mkvmerge: Option<Tool>,
     pub flac: Option<Tool>,
+    pub wine: Option<Tool>,
+    pub dosbox: Option<Tool>,
     pub libdvdcss: bool,
     pub libbluray: bool,
     pub libaacs: bool,
@@ -89,6 +95,18 @@ impl Tools {
             &extra_dirs,
             probe_flag_version,
         );
+        let wine = detect_tool(
+            overrides.wine.as_deref(),
+            bin_names("wine"),
+            &extra_dirs,
+            probe_flag_version,
+        );
+        let dosbox = detect_tool(
+            overrides.dosbox.as_deref(),
+            bin_names("dosbox"),
+            &extra_dirs,
+            probe_flag_version,
+        );
 
         let lib_dirs = well_known_lib_dirs();
         let ld_cache = load_ldconfig_cache();
@@ -96,7 +114,7 @@ impl Tools {
         let libbluray = has_shared_lib(bluray_lib_names(), &lib_dirs, ld_cache.as_deref());
         let libaacs = has_shared_lib(aacs_lib_names(), &lib_dirs, ld_cache.as_deref());
 
-        Self { ffmpeg, ffprobe, makemkvcon, mkvmerge, flac, libdvdcss, libbluray, libaacs }
+        Self { ffmpeg, ffprobe, makemkvcon, mkvmerge, flac, wine, dosbox, libdvdcss, libbluray, libaacs }
     }
 
     pub fn require_ffmpeg(&self) -> Result<&Tool> {
@@ -131,6 +149,8 @@ fn bin_names(base: &'static str) -> &'static [&'static str] {
             "ffprobe" => &["ffprobe.exe", "ffprobe"],
             "mkvmerge" => &["mkvmerge.exe", "mkvmerge"],
             "flac" => &["flac.exe", "flac"],
+            "wine" => &[],
+            "dosbox" => &["dosbox.exe", "dosbox-x.exe", "dosbox"],
             _ => &[],
         }
     }
@@ -141,6 +161,8 @@ fn bin_names(base: &'static str) -> &'static [&'static str] {
             "ffprobe" => &["ffprobe"],
             "mkvmerge" => &["mkvmerge"],
             "flac" => &["flac"],
+            "wine" => &["wine", "wine64"],
+            "dosbox" => &["dosbox-x", "dosbox", "dosbox-staging"],
             _ => &[],
         }
     }

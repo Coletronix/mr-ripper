@@ -19,6 +19,7 @@ pub fn scan(source: &Source, settings: &Settings, tools: &Tools, sink: &dyn Even
     let mut aacs = false;
     let mut css = false;
     let mut sectors = 0;
+    let mut mixed_audio_tracks = false;
     match source {
         Source::Drive(path) => {
             if let Some(need) = setup::drive_need(path) {
@@ -29,9 +30,12 @@ pub fn scan(source: &Source, settings: &Settings, tools: &Tools, sink: &dyn Even
             let profile = drive.profile()?;
             if profile.is_cd() {
                 let toc = drive.toc()?;
-                if toc.entries.iter().any(|e| e.is_audio()) {
+                let has_audio = toc.entries.iter().any(|e| e.is_audio());
+                let first_is_data = toc.entries.first().is_some_and(|e| !e.is_audio());
+                if has_audio && !first_is_data {
                     return audio_cd(&mut drive, toc, settings, sink, cancel);
                 }
+                mixed_audio_tracks = has_audio && first_is_data;
             }
             aacs = profile.is_bd() && drive.blu_ray_has_aacs().ok().flatten() == Some(true);
             css = profile.is_dvd() && drive.dvd_has_css().ok().flatten() == Some(true);
@@ -56,8 +60,20 @@ pub fn scan(source: &Source, settings: &Settings, tools: &Tools, sink: &dyn Even
         blu_ray(&mut disc, fs, source, aacs, settings, tools, sink, cancel)?;
     } else if fs.exists("VIDEO_TS/VIDEO_TS.IFO") || fs.exists("VIDEO_TS/VIDEO_TS.BUP") {
         dvd(&mut disc, fs, source, css, settings, tools, sink, cancel)?;
+    } else if let Some(detected) = crate::game::detect(&mut *fs, mixed_audio_tracks) {
+        disc.kind = DiscKind::Game;
+        disc.name = detected.title;
+        disc.game = Some(detected.info);
+        disc.engine = "native".into();
+        disc.protection.readable = true;
+        if disc.bytes == 0
+            && let Source::Folder(path) = source
+        {
+            disc.bytes = folder_bytes(path);
+        }
+        return Ok(Scan { disc, ..Default::default() });
     } else if let Source::Folder(path) = source {
-        return Err(Error::other(format!("{} is not a disc folder; it should hold VIDEO_TS or BDMV", path.display())));
+        return Err(Error::other(format!("{} is not a disc folder; it should hold VIDEO_TS, BDMV, or a game disc", path.display())));
     } else {
         disc.kind = DiscKind::Data;
         disc.engine = "native".into();
@@ -75,6 +91,18 @@ pub fn scan(source: &Source, settings: &Settings, tools: &Tools, sink: &dyn Even
         return Err(Error::NotFound("anything to play".into()));
     }
     Ok(Scan { disc, ..Default::default() })
+}
+
+fn folder_bytes(path: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else { return 0 };
+    entries
+        .flatten()
+        .map(|e| match e.metadata() {
+            Ok(meta) if meta.is_dir() => folder_bytes(&e.path()),
+            Ok(meta) => meta.len(),
+            Err(_) => 0,
+        })
+        .sum()
 }
 
 /// A disc that was just put in needs some seconds to spin up.

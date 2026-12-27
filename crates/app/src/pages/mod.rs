@@ -4,6 +4,7 @@ pub mod disc;
 pub mod rips;
 pub mod settings;
 mod film;
+mod game;
 mod setup;
 mod rip_bar;
 mod titles;
