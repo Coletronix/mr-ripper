@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40" viewBox="0 0 120 40">
+  <defs>
+    <linearGradient id="alu" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#697067"/>
+      <stop offset="18%" stop-color="#8b9188"/>
+      <stop offset="50%" stop-color="#9ca299"/>
+      <stop offset="82%" stop-color="#82887f"/>
+      <stop offset="100%" stop-color="#5d635b"/>
+    </linearGradient>
+    <linearGradient id="vshade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="16%" stop-color="#ffffff" stop-opacity="0.06"/>
+      <stop offset="82%" stop-color="#000000" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.48"/>
+    </linearGradient>
+    <radialGradient id="rivet" cx="35%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#cfd5cc"/>
+      <stop offset="55%" stop-color="#757b72"/>
+      <stop offset="100%" stop-color="#2a2e28"/>
+    </radialGradient>
+  </defs>
+  <rect x="0" y="0" width="120" height="40" fill="url(#alu)"/>
+  <rect x="0" y="0" width="120" height="40" fill="url(#vshade)"/>
+  <!-- Subtle brushed aluminum horizontal grain -->
+  <line x1="0" y1="6" x2="120" y2="6" stroke="#ffffff" stroke-opacity="0.08" stroke-width="1"/>
+  <line x1="0" y1="15" x2="120" y2="15" stroke="#000000" stroke-opacity="0.06" stroke-width="1"/>
+  <line x1="0" y1="25" x2="120" y2="25" stroke="#ffffff" stroke-opacity="0.05" stroke-width="1"/>
+  <line x1="0" y1="33" x2="120" y2="33" stroke="#000000" stroke-opacity="0.09" stroke-width="1"/>
+  <!-- Outer machined bevel -->
+  <line x1="0" y1="0.8" x2="120" y2="0.8" stroke="#d0d6cd" stroke-width="1.5"/>
+  <line x1="0.8" y1="0" x2="0.8" y2="40" stroke="#b6bcb3" stroke-width="1.2"/>
+  <line x1="0" y1="39" x2="120" y2="39" stroke="#181b17" stroke-width="2"/>
+  <line x1="119.2" y1="0" x2="119.2" y2="40" stroke="#222620" stroke-width="1.5"/>
+  <!-- 4 corner Phillips-head bolts -->
+  <g>
+    <circle cx="8" cy="8" r="2.7" fill="url(#rivet)" stroke="#1e221d" stroke-width="0.7"/>
+    <line x1="6.6" y1="8" x2="9.4" y2="8" stroke="#20241f" stroke-width="0.8"/>
+    <circle cx="112" cy="8" r="2.7" fill="url(#rivet)" stroke="#1e221d" stroke-width="0.7"/>
+    <line x1="110.6" y1="8" x2="113.4" y2="8" stroke="#20241f" stroke-width="0.8"/>
+    <circle cx="8" cy="32" r="2.7" fill="url(#rivet)" stroke="#1e221d" stroke-width="0.7"/>
+    <line x1="6.6" y1="32" x2="9.4" y2="32" stroke="#20241f" stroke-width="0.8"/>
+    <circle cx="112" cy="32" r="2.7" fill="url(#rivet)" stroke="#1e221d" stroke-width="0.7"/>
+    <line x1="110.6" y1="32" x2="113.4" y2="32" stroke="#20241f" stroke-width="0.8"/>
+  </g>
+</svg>

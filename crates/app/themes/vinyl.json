@@ -1,0 +1,24 @@
+{
+  "format": "mr-ripper-theme/1",
+  "id": "vinyl",
+  "name": "Vinyl",
+  "extends": "dark",
+  "description": "Warm espresso tones with amber gold highlights.",
+  "colors": {
+    "side": "#17120f",
+    "base": "#1f1916",
+    "panel": "#2a221d",
+    "raised": "#332a24",
+    "border": "#44392f",
+    "field": "#181310",
+    "field_border": "#57493d",
+    "hover": "#3b302a",
+    "text": "#f2e8dc",
+    "dim": "#b3a493",
+    "accent": "#dba63c",
+    "accent_soft": "#4d3a14",
+    "accent_ink": "#f5d48f",
+    "on_accent": "#1f1604",
+    "good": "#9dc264"
+  }
+}

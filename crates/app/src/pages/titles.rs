@@ -64,7 +64,7 @@ fn fold(ui: &mut Ui, open: bool, label: &str, note: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, open, label));
     if response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, 8, tokens.hover);
+        ui.painter().rect_filled(rect, tokens.radius.max(3), tokens.hover);
     }
     kit::icon_text(ui, rect.left_center() + vec2(14.0, 0.0), caret(open), 13.0, tokens.dim);
     let text = ui.painter().text(rect.left_center() + vec2(28.0, 0.0), egui::Align2::LEFT_CENTER, label, theme::medium(13.0), tokens.text);

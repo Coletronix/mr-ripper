@@ -164,7 +164,7 @@ pub fn key(app: &mut App, ui: &mut Ui) {
         let field = ui.add_enabled(!busy, field);
         let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let some = !app.state.setup.key.trim().is_empty();
-        let clicked = primary_button(ui, icons::KEY, "Use it", vec2(96.0, theme::CONTROL + 2.0), some && !busy).clicked();
+        let clicked = primary_button(ui, icons::KEY, "Use it", vec2(96.0, theme::t().control_height + 2.0), some && !busy).clicked();
         if (clicked || entered) && some {
             app.state.register_key();
         }

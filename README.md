@@ -28,6 +28,9 @@ or a tagged album. For Linux, Windows and macOS, written in Rust.
   for whatever you pick: a finished queue, a failed rip, a disc that needs you. Set it up under **Plugins**; no code and no
   accounts of ours. [More kinds can be added](docs/plugins.md) with a small text file.
 - **Works through a stack.** Several drives at once, a queue, and a mode that rips each disc as it goes in.
+- **Custom themes.** Seven built-in themes (including a 1980s *Spaceballs* Mr. DVD CRT monitor theme built entirely
+  with the theme system) plus full support for user-created `.json` / `.zip` themes with custom colours, shapes and
+  artwork ([docs/themes.md](docs/themes.md)).
 
 ![An audio CD](docs/images/cd.png)
 

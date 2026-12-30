@@ -1,0 +1,21 @@
+{
+  "format": "mr-ripper-theme/1",
+  "id": "midnight",
+  "name": "Midnight",
+  "extends": "dark",
+  "description": "Deep black surfaces with violet highlights.",
+  "colors": {
+    "side": "#000000",
+    "base": "#050507",
+    "panel": "#0f0f14",
+    "raised": "#17171e",
+    "border": "#26262f",
+    "field": "#000000",
+    "field_border": "#363642",
+    "hover": "#1d1d26",
+    "accent": "#9a7dfa",
+    "accent_soft": "#2b2152",
+    "accent_ink": "#cbbcff",
+    "on_accent": "#0e0724"
+  }
+}

@@ -220,28 +220,18 @@ fn build_title(srp: &TtSrp, vtsi: &Vtsi, vob_map: &VtsVobMap) -> Option<(Title, 
     }
 
     let mut all_cells = Vec::new();
+    let mut left_out = Vec::new();
+    let all_ptts: Vec<&[ifo::PttEntry]> = vtsi.ptt_srpt.iter().map(Vec::as_slice).collect();
     for &pgcn in &pgc_numbers {
         let Some(entry) = vtsi.pgcs.get(usize::from(pgcn - 1)) else {
             continue;
         };
-        let pgc = &entry.pgc;
-        for (idx, cell) in pgc.cells.iter().enumerate() {
-            let pos = pgc.cell_positions.get(idx);
-            all_cells.push(PlannedCell {
-                pgcn,
-                cell_index_1based: (idx + 1) as u8,
-                block_mode: cell.block_mode,
-                block_type: cell.block_type,
-                interleaved: cell.interleaved,
-                stc_discontinuity: cell.stc_discontinuity,
-                first_sector: cell.first_sector,
-                first_ilvu_end_sector: cell.first_ilvu_end_sector,
-                last_sector: cell.last_sector,
-                vob_id: pos.map_or(0, |p| p.vob_id),
-                cell_id: pos.map_or(0, |p| p.cell_id),
-                playback_time: cell.playback_time,
-            });
-        }
+        let (cells, skipped) = resolve_pgc_cells(pgcn, &entry.pgc, &all_ptts);
+        all_cells.extend(cells);
+        left_out.extend(skipped.into_iter().map(|cell| format!("{pgcn}/{cell}")));
+    }
+    if !left_out.is_empty() {
+        log::info!("title {}: cells no player reaches (PGC/cell): {}", srp.title_nr, left_out.join(", "));
     }
 
     let selected_cells = select_cells_for_angle(&all_cells, 1);
@@ -282,7 +272,11 @@ fn build_title(srp: &TtSrp, vtsi: &Vtsi, vob_map: &VtsVobMap) -> Option<(Title, 
         let Some(&entry_cell) = pgc_srp.pgc.program_map.get(usize::from(ptt.pgn - 1)) else {
             continue;
         };
-        if let Some(&start) = cell_start_times.get(&(ptt.pgcn, entry_cell)) {
+        // If the chapter begins with a decoy, what plays first is the next cell.
+        let played = (entry_cell..=pgc_srp.pgc.cells.len() as u8).find_map(|cell| cell_start_times.get(&(ptt.pgcn, cell)));
+        if let Some(&start) = played
+            && (chapters.last() != Some(&start) || cell_start_times.contains_key(&(ptt.pgcn, entry_cell)))
+        {
             chapters.push(start);
         }
     }
@@ -349,6 +343,7 @@ fn build_title(srp: &TtSrp, vtsi: &Vtsi, vob_map: &VtsVobMap) -> Option<(Title, 
         vts_nr: srp.title_set_nr,
         angles,
         all_cells,
+        left_out,
         subpictures,
     };
 
@@ -399,6 +394,194 @@ fn resolve_title_pgcs(srp: &TtSrp, vtsi: &Vtsi, ptts: &[ifo::PttEntry]) -> Vec<u
     }
 
     pgcs
+}
+
+/// Where a DVD-Video VM instruction leads inside its own PGC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CellLink {
+    /// Proceed to the next cell sequentially (`LinkNextC`).
+    Next,
+    /// Jump to a 1-based cell number within the same PGC (`LinkCN`, `LinkPGN`, `LinkNextPG`, `LinkPTT`).
+    JumpCell(usize),
+    /// End playback of this PGC (`LinkTailPGC`), which runs its post-commands.
+    EndPgc,
+}
+
+/// Decode an intra-PGC Link instruction and whether it is always taken (it has no compare condition).
+///
+/// Structural copy protection (Disney RipGuard, Sony ARccOS) embeds unplayed dummy/bad-sector
+/// cells in a PGC and places unconditional `LinkCN` / `LinkPGN` / `LinkNextPG` / `LinkTailPGC`
+/// cell or pre-commands to steer DVD players around them.
+fn decode_cell_link(
+    cmd: [u8; 8],
+    current_cell_1based: usize,
+    pgcn: u16,
+    program_map: &[u8],
+    ptts: &[&[ifo::PttEntry]],
+) -> Option<(CellLink, bool)> {
+    // Link (`0x20`) and Set+Link (`0x4x`..=`0x7x`) say what to link to in byte 1; the types above
+    // combine Set, Compare and a sub-instruction, which is taken only if the comparison holds.
+    let (kind, always) = match cmd[0] >> 5 {
+        1 if cmd[0] & 0x10 == 0 => (cmd[1] & 0x0F, cmd[0] == 0x20 && cmd[1] & 0xF0 == 0),
+        2 | 3 => (cmd[1] & 0x0F, cmd[1] & 0xF0 == 0),
+        4..=6 => (0x01, false),
+        _ => return None,
+    };
+    let program_cell = |pgn: usize| {
+        let cell = usize::from(*program_map.get(pgn.checked_sub(1)?)?);
+        (cell > 0).then_some(CellLink::JumpCell(cell))
+    };
+    let link = match kind {
+        // LinkSIns (sub-instruction in low 5 bits of byte 7).
+        0x01 => match cmd[7] & 0x1F {
+            0x02 => CellLink::Next,
+            0x06 => {
+                // LinkNextPG: jump to the entry cell of the program after the current cell's program.
+                let cur_pg = program_map
+                    .iter()
+                    .rposition(|&entry| usize::from(entry) <= current_cell_1based)?;
+                program_cell(cur_pg + 2)?
+            }
+            0x0D => CellLink::EndPgc,
+            _ => return None,
+        },
+        // LinkPTT (10-bit 1-based chapter index in bytes 6..8). When titles share the PGC it depends
+        // on the one that plays, so it only counts as certain if all of them agree.
+        0x05 => {
+            let ptt_nr = (usize::from(cmd[6] & 0x03) << 8) | usize::from(cmd[7]);
+            let mut targets = ptts.iter().filter_map(|list| {
+                let ptt = list.get(ptt_nr.checked_sub(1)?)?;
+                (ptt.pgcn == pgcn).then(|| program_cell(usize::from(ptt.pgn)))?
+            });
+            let first = targets.next()?;
+            if targets.any(|other| other != first) {
+                return None;
+            }
+            first
+        }
+        // LinkPGN (7-bit 1-based program number in byte 7).
+        0x06 => program_cell(usize::from(cmd[7] & 0x7F))?,
+        // LinkCN (8-bit 1-based cell number in byte 7).
+        0x07 if cmd[7] > 0 => CellLink::JumpCell(usize::from(cmd[7])),
+        _ => return None,
+    };
+    Some((link, always))
+}
+
+/// The 0-based cells at which playback of a PGC can begin: where its pre-commands lead, the
+/// chapters that menus and other titles can jump to, and where its post-commands lead back to.
+/// `ptts` are the chapters of every title in the title set.
+fn pgc_entry_cells(pgcn: u16, pgc: &Pgc, ptts: &[&[ifo::PttEntry]]) -> Vec<usize> {
+    let link = |cmd: [u8; 8]| match decode_cell_link(cmd, 0, pgcn, &pgc.program_map, ptts) {
+        Some((CellLink::JumpCell(cell), always)) if (1..=pgc.cells.len()).contains(&cell) => Some((cell - 1, always)),
+        _ => None,
+    };
+    let mut entries = Vec::new();
+    let mut understood = true;
+    let mut always_jumps = false;
+    for &cmd in &pgc.pre_commands {
+        if let Some((cell, always)) = link(cmd) {
+            entries.push(cell);
+            if always && understood {
+                always_jumps = true;
+                break;
+            }
+            understood = false;
+            continue;
+        }
+        // Pure unconditional NOP or Set instructions change nothing about where playback begins.
+        let benign_nop = cmd[0] == 0x00 && cmd[1] == 0x00;
+        let benign_set = matches!(cmd[0], 0x41..=0x46 | 0x51..=0x56 | 0x61..=0x6A | 0x71..=0x7A)
+            && cmd[1] == 0x00;
+        understood &= benign_nop || benign_set;
+    }
+    if !always_jumps {
+        entries.push(0);
+    }
+    for ptt in ptts.iter().copied().flatten().filter(|ptt| ptt.pgcn == pgcn) {
+        // The first chapter is where the title begins, which is up to the pre-commands.
+        if ptt.pgn == 1 && always_jumps {
+            continue;
+        }
+        if let Some(&cell) = ptt.pgn.checked_sub(1).and_then(|p| pgc.program_map.get(usize::from(p))) {
+            entries.extend(usize::from(cell).checked_sub(1));
+        }
+    }
+    entries.extend(pgc.post_commands.iter().filter_map(|&cmd| link(cmd)).map(|(cell, _)| cell));
+    entries
+}
+
+/// The cells of `pgc` in order, without those a player cannot reach: unplayed RipGuard / ARccOS
+/// decoys that commands always jump over. A cell stays whenever any entry, or any condition, can
+/// lead to it. Angle blocks stay whole for angle selection. Also returns the 1-based numbers of
+/// the cells left out.
+fn resolve_pgc_cells(pgcn: u16, pgc: &Pgc, ptts: &[&[ifo::PttEntry]]) -> (Vec<PlannedCell>, Vec<usize>) {
+    let make_cell = |idx: usize| -> PlannedCell {
+        let cell = &pgc.cells[idx];
+        let pos = pgc.cell_positions.get(idx);
+        PlannedCell {
+            pgcn,
+            cell_index_1based: (idx + 1) as u8,
+            block_mode: cell.block_mode,
+            block_type: cell.block_type,
+            interleaved: cell.interleaved,
+            stc_discontinuity: cell.stc_discontinuity,
+            first_sector: cell.first_sector,
+            first_ilvu_end_sector: cell.first_ilvu_end_sector,
+            last_sector: cell.last_sector,
+            vob_id: pos.map_or(0, |p| p.vob_id),
+            cell_id: pos.map_or(0, |p| p.cell_id),
+            playback_time: cell.playback_time,
+        }
+    };
+    let n = pgc.cells.len();
+    let in_angle_block = |idx: usize| pgc.cells[idx].block_type == 1;
+    // The cell alone, or the whole angle block it belongs to.
+    let unit = |idx: usize| {
+        let mut start = idx;
+        while start > 0 && in_angle_block(start) && pgc.cells[start].block_mode != 1 && in_angle_block(start - 1) && pgc.cells[start - 1].block_mode != 3 {
+            start -= 1;
+        }
+        let mut end = start + 1;
+        if in_angle_block(start) && pgc.cells[start].block_mode == 1 {
+            while end < n && in_angle_block(end) && pgc.cells[end].block_mode != 1 {
+                end += 1;
+                if pgc.cells[end - 1].block_mode == 3 {
+                    break;
+                }
+            }
+        }
+        start..end.max(idx + 1)
+    };
+
+    let mut reached = vec![false; n];
+    let mut to_visit = pgc_entry_cells(pgcn, pgc, ptts);
+    while let Some(idx) = to_visit.pop() {
+        if idx >= n || reached[idx] {
+            continue;
+        }
+        let unit = unit(idx);
+        reached[unit.clone()].fill(true);
+        for member in unit.clone() {
+            let cmd = pgc.cells[member].cell_cmd_nr.checked_sub(1).and_then(|k| pgc.cell_commands.get(usize::from(k)));
+            let link = cmd.and_then(|&cmd| decode_cell_link(cmd, member + 1, pgcn, &pgc.program_map, ptts));
+            let goes_on = match link {
+                Some((CellLink::JumpCell(target), always)) if target > unit.end && target <= n => {
+                    to_visit.push(target - 1);
+                    !always
+                }
+                Some((CellLink::EndPgc, always)) => !always,
+                // Also after a jump back, such as to a menu's loop.
+                _ => true,
+            };
+            if goes_on {
+                to_visit.push(unit.end);
+            }
+        }
+    }
+
+    let (kept, left_out): (Vec<usize>, Vec<usize>) = (0..n).partition(|&idx| reached[idx]);
+    (kept.into_iter().map(make_cell).collect(), left_out.into_iter().map(|idx| idx + 1).collect())
 }
 
 fn compute_cell_timeline(cells: &[PlannedCell]) -> (Duration, HashMap<(u16, u8), Duration>) {

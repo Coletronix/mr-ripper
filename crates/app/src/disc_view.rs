@@ -1,6 +1,6 @@
 //! A drawn disc whose data rings show what is selected, what has been read
 //! and where the drive had trouble.
-use crate::theme::{mix, t};
+use crate::theme::{self, mix, t};
 use eframe::egui::{self, Color32, Mesh, Pos2, Rect, Shape, Stroke, vec2};
 use mrr_core::DiscKind;
 use std::f32::consts::TAU;
@@ -79,6 +79,10 @@ pub fn paint(painter: &egui::Painter, rect: Rect, picture: &DiscPicture<'_>, tim
         return;
     }
     if picture.presence <= 0.0 {
+        if theme::decor::disc(painter, center, outer * 0.96) {
+            painter.circle_stroke(center, outer * 0.96, Stroke::new(1.4, tokens.border));
+            return;
+        }
         let line = Stroke::new(1.5, mix(tokens.base, tokens.dim, 0.55));
         for index in 0..60 {
             painter.add(Shape::line(arc(center, outer, TAU * index as f32 / 60.0, TAU / 110.0), line));
@@ -102,18 +106,21 @@ pub fn paint(painter: &egui::Painter, rect: Rect, picture: &DiscPicture<'_>, tim
         _ => Color32::from_rgb(142, 150, 158),
     };
     let turn = if picture.spinning { (time * 0.55) as f32 % TAU } else { 0.35 };
-    // Light on a disc makes opposite wedges, with a spectrum across the radius.
-    let shine = |angle: f32, radius: f32| {
-        let r = radius / outer;
-        let wedge = |offset: f32, sharp: i32| (angle - turn - offset).cos().abs().powi(sharp);
-        let rainbow = wedge(0.0, 14) * 0.42 + wedge(1.25, 40) * 0.30;
-        let white = wedge(0.55, 26) * 0.26 + wedge(2.2, 60) * 0.18;
-        let lit = add_light(base, spectrum(r * 1.7 + angle.sin() * 0.09), rainbow);
-        let lit = add_light(lit, [1.0, 1.0, 1.0], white);
-        mix(lit, Color32::BLACK, 0.12 + 0.10 * (1.0 - r))
-    };
-    let rings: Vec<f32> = (0..=14).map(|i| outer * (HUB + (1.0 - HUB) * i as f32 / 14.0)).collect();
-    painter.add(Shape::mesh(annulus(center, &rings, 240, shine)));
+    let custom_disc = theme::decor::disc(painter, center, outer * 0.985);
+    if !custom_disc {
+        // Light on a disc makes opposite wedges, with a spectrum across the radius.
+        let shine = |angle: f32, radius: f32| {
+            let r = radius / outer;
+            let wedge = |offset: f32, sharp: i32| (angle - turn - offset).cos().abs().powi(sharp);
+            let rainbow = wedge(0.0, 14) * 0.42 + wedge(1.25, 40) * 0.30;
+            let white = wedge(0.55, 26) * 0.26 + wedge(2.2, 60) * 0.18;
+            let lit = add_light(base, spectrum(r * 1.7 + angle.sin() * 0.09), rainbow);
+            let lit = add_light(lit, [1.0, 1.0, 1.0], white);
+            mix(lit, Color32::BLACK, 0.12 + 0.10 * (1.0 - r))
+        };
+        let rings: Vec<f32> = (0..=14).map(|i| outer * (HUB + (1.0 - HUB) * i as f32 / 14.0)).collect();
+        painter.add(Shape::mesh(annulus(center, &rings, 240, shine)));
+    }
 
     let total = picture.sectors.max(1) as f32;
     let band = |range: &(u64, u64)| (outer * radius_of(range.0 as f32 / total), outer * radius_of(range.1 as f32 / total));
@@ -178,15 +185,17 @@ pub fn paint(painter: &egui::Painter, rect: Rect, picture: &DiscPicture<'_>, tim
         painter.circle_filled(spot, 2.4, Color32::WHITE);
     }
 
-    // Hub: the clear plastic ring and the hole.
-    let clear = mix(tokens.base, Color32::WHITE, if tokens.dark { 0.14 } else { 0.55 });
-    painter.add(Shape::mesh(annulus(center, &[outer * HOLE, outer * HUB], 120, |angle, _| {
-        mix(clear, Color32::WHITE, 0.22 * (angle - turn - 0.5).cos().abs().powi(12))
-    })));
-    painter.circle_stroke(center, outer * HUB, Stroke::new(1.4, mix(base, Color32::WHITE, 0.5)));
-    painter.circle_stroke(center, outer * (HUB + HOLE) * 0.5, Stroke::new(0.8, Color32::from_black_alpha(50)));
-    painter.circle_filled(center, outer * HOLE, tokens.base);
-    painter.circle_stroke(center, outer * HOLE, Stroke::new(1.2, mix(clear, Color32::BLACK, 0.3)));
+    // Hub: the clear plastic ring and the hole (skipped when custom disc art provides its own face).
+    if !custom_disc {
+        let clear = mix(tokens.base, Color32::WHITE, if tokens.dark { 0.14 } else { 0.55 });
+        painter.add(Shape::mesh(annulus(center, &[outer * HOLE, outer * HUB], 120, |angle, _| {
+            mix(clear, Color32::WHITE, 0.22 * (angle - turn - 0.5).cos().abs().powi(12))
+        })));
+        painter.circle_stroke(center, outer * HUB, Stroke::new(1.4, mix(base, Color32::WHITE, 0.5)));
+        painter.circle_stroke(center, outer * (HUB + HOLE) * 0.5, Stroke::new(0.8, Color32::from_black_alpha(50)));
+        painter.circle_filled(center, outer * HOLE, tokens.base);
+        painter.circle_stroke(center, outer * HOLE, Stroke::new(1.2, mix(clear, Color32::BLACK, 0.3)));
+    }
 }
 
 #[cfg(test)]

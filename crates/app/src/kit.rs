@@ -1,6 +1,6 @@
 //! The few controls every page is built from.
 use crate::icons;
-use crate::theme::{self, PANEL_RADIUS, RADIUS, mix, t};
+use crate::theme::{self, mix, t};
 use eframe::egui::{
     self, Align, Align2, Color32, Frame, Layout, Margin, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
     WidgetInfo, Role, pos2, vec2,
@@ -10,16 +10,25 @@ use std::f32::consts::TAU;
 /// A card on the page.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let tokens = t();
-    Frame::new()
+    let resp = Frame::new()
         .fill(tokens.panel)
-        .stroke(Stroke::new(1.0, tokens.border))
-        .corner_radius(PANEL_RADIUS)
+        .stroke(Stroke::new(if tokens.bevel { 1.2 } else { 1.0 }, tokens.border))
+        .corner_radius(tokens.panel_radius)
         .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
-        })
-        .inner
+        });
+    if tokens.bevel {
+        let r = resp.response.rect;
+        let p = ui.painter();
+        p.hline(r.left() + 1.5..=r.right() - 1.5, r.top() + 1.2, Stroke::new(1.0, Color32::from_white_alpha(26)));
+        p.vline(r.left() + 1.2, r.top() + 1.5..=r.bottom() - 1.5, Stroke::new(1.0, Color32::from_white_alpha(18)));
+        p.hline(r.left() + 1.5..=r.right() - 1.5, r.bottom() - 1.2, Stroke::new(1.2, Color32::from_black_alpha(115)));
+        p.vline(r.right() - 1.2, r.top() + 1.5..=r.bottom() - 1.5, Stroke::new(1.2, Color32::from_black_alpha(95)));
+    }
+    theme::decor::panel(ui.painter(), resp.response.rect);
+    resp.inner
 }
 
 /// A page's or list's title with things at the right end of its line.
@@ -37,7 +46,7 @@ pub fn link(ui: &mut Ui, text: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(galley.size() + vec2(12.0, 8.0), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
     if response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, RADIUS, tokens.hover);
+        ui.painter().rect_filled(rect, tokens.radius, tokens.hover);
     }
     ui.painter().galley(rect.min + vec2(6.0, 4.0), galley, tokens.accent_ink);
     response
@@ -46,12 +55,34 @@ pub fn link(ui: &mut Ui, text: &str) -> Response {
 /// An ordinary button with an icon.
 pub fn button(ui: &mut Ui, icon: &str, label: &str) -> Response {
     let tokens = t();
+    let bevel = tokens.bevel;
     let ink = if ui.is_enabled() { tokens.text } else { tokens.dim };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), theme::medium(13.0), ink);
-    let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 44.0, theme::CONTROL + 2.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 44.0, tokens.control_height + 2.0), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
     let hot = response.hovered() || response.has_focus();
-    ui.painter().rect(rect, RADIUS, if hot { tokens.hover } else { tokens.raised }, Stroke::new(1.0, if response.has_focus() { tokens.accent } else { tokens.field_border }), StrokeKind::Inside);
+    let pressed = response.is_pointer_button_down_on();
+    let radius = tokens.radius;
+    let edge = if bevel {
+        if hot { tokens.highlight_edge } else { tokens.border }
+    } else if response.has_focus() {
+        tokens.accent
+    } else {
+        tokens.field_border
+    };
+    ui.painter().rect(rect, radius, if hot { tokens.hover } else { tokens.raised }, Stroke::new(if bevel && hot { 1.3 } else { 1.0 }, edge), StrokeKind::Inside);
+    if bevel {
+        let (hi, sh) = if pressed {
+            (Color32::from_black_alpha(120), Color32::from_white_alpha(38))
+        } else {
+            (Color32::from_white_alpha(48), Color32::from_black_alpha(120))
+        };
+        ui.painter().hline(rect.left() + 2.0..=rect.right() - 2.0, rect.top() + 1.2, Stroke::new(1.2, hi));
+        ui.painter().vline(rect.left() + 1.2, rect.top() + 2.0..=rect.bottom() - 2.0, Stroke::new(1.0, hi));
+        ui.painter().hline(rect.left() + 2.0..=rect.right() - 2.0, rect.bottom() - 1.3, Stroke::new(1.4, sh));
+        ui.painter().vline(rect.right() - 1.3, rect.top() + 2.0..=rect.bottom() - 2.0, Stroke::new(1.2, sh));
+    }
+    theme::decor::button(ui.painter(), rect);
     icon_text(ui, pos2(rect.left() + 19.0, rect.center().y), icon, 16.0, ink);
     ui.painter().galley(pos2(rect.left() + 32.0, rect.center().y - galley.size().y * 0.5), galley, ink);
     response
@@ -78,7 +109,7 @@ pub fn icon_button_colored(ui: &mut Ui, icon: &str, tip: &str, color: Color32) -
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), tip));
     let color = if ui.is_enabled() { color } else { color.gamma_multiply(0.4) };
     if response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, RADIUS, if response.is_pointer_button_down_on() { t().accent_soft } else { color.gamma_multiply(0.13) });
+        ui.painter().rect_filled(rect, t().radius, if response.is_pointer_button_down_on() { t().accent_soft } else { color.gamma_multiply(0.13) });
     }
     icon_text(ui, rect.center(), icon, 16.0, color);
     response.on_hover_text(tip)
@@ -87,20 +118,38 @@ pub fn icon_button_colored(ui: &mut Ui, icon: &str, tip: &str, color: Color32) -
 /// The one button that does the obvious thing.
 pub fn primary_button(ui: &mut Ui, icon: &str, label: &str, size: Vec2, enabled: bool) -> Response {
     let tokens = t();
+    let bevel = tokens.bevel;
+    let radius = tokens.radius;
     let (rect, response) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    let pressed = enabled && response.is_pointer_button_down_on();
     let (fill, ink) = if !enabled {
         (mix(tokens.panel, tokens.dim, 0.18), tokens.dim)
-    } else if response.is_pointer_button_down_on() {
+    } else if pressed {
         (mix(tokens.accent, Color32::BLACK, 0.18), tokens.on_accent)
     } else if response.hovered() {
         (mix(tokens.accent, Color32::WHITE, 0.10), tokens.on_accent)
     } else {
         (tokens.accent, tokens.on_accent)
     };
-    ui.painter().rect_filled(rect, RADIUS, fill);
+    ui.painter().rect_filled(rect, radius, fill);
+    if bevel && enabled {
+        let (hi, sh) = if pressed {
+            (Color32::from_black_alpha(110), Color32::from_white_alpha(85))
+        } else {
+            (Color32::from_white_alpha(95), Color32::from_black_alpha(105))
+        };
+        ui.painter().rect_stroke(rect, radius, Stroke::new(1.8, tokens.highlight_edge), StrokeKind::Inside);
+        ui.painter().hline(rect.left() + 2.5..=rect.right() - 2.5, rect.top() + 2.2, Stroke::new(1.5, hi));
+        ui.painter().vline(rect.left() + 2.2, rect.top() + 2.5..=rect.bottom() - 2.5, Stroke::new(1.2, hi));
+        ui.painter().hline(rect.left() + 2.5..=rect.right() - 2.5, rect.bottom() - 2.2, Stroke::new(2.0, sh));
+        ui.painter().vline(rect.right() - 2.2, rect.top() + 2.5..=rect.bottom() - 2.5, Stroke::new(1.5, sh));
+    } else if bevel {
+        ui.painter().rect_stroke(rect, radius, Stroke::new(1.2, tokens.border), StrokeKind::Inside);
+    }
+    theme::decor::button(ui.painter(), rect);
     if response.has_focus() {
-        ui.painter().rect_stroke(rect.expand(2.0), RADIUS + 2, Stroke::new(1.5, tokens.accent_ink), StrokeKind::Outside);
+        ui.painter().rect_stroke(rect.expand(2.0), radius + 2, Stroke::new(1.5, tokens.accent_ink), StrokeKind::Outside);
     }
     let galley = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(14.0), ink);
     let width = galley.size().x + 24.0;
@@ -149,23 +198,44 @@ pub fn switch(ui: &mut Ui, on: &mut bool, label: &str, note: &str) -> Response {
     if let Some(note) = note {
         ui.painter().galley(pos2(rect.left(), y), note, tokens.dim);
     }
-    let track = Rect::from_center_size(pos2(rect.right() - 17.0, rect.top() + 3.0 + title_height * 0.5), vec2(32.0, 18.0));
     let shift = ui.ctx().animate_bool_responsive(response.id, *on);
-    let off = mix(tokens.panel, tokens.dim, 0.35);
-    ui.painter().rect_filled(track, 9.0, mix(off, tokens.accent, shift));
-    if response.has_focus() {
-        ui.painter().rect_stroke(track.expand(2.0), 11.0, Stroke::new(1.5, tokens.accent_ink), StrokeKind::Outside);
+    if tokens.bevel {
+        // Chunky 1980s console rocker switch with recessed bezel and glowing indicator.
+        let track = Rect::from_center_size(pos2(rect.right() - 19.0, rect.top() + 3.0 + title_height * 0.5), vec2(36.0, 18.0));
+        let edge = mix(tokens.border, tokens.good, shift * 0.75);
+        ui.painter().rect(track, 2.0, tokens.field, Stroke::new(1.2, edge), StrokeKind::Inside);
+        if response.has_focus() {
+            ui.painter().rect_stroke(track.expand(2.0), 3.0, Stroke::new(1.5, tokens.accent_ink), StrokeKind::Outside);
+        }
+        ui.painter().circle_filled(pos2(track.left() + 6.0, track.center().y), 2.0, mix(tokens.dim.gamma_multiply(0.35), tokens.good, shift));
+        let cap_x = egui::lerp(track.left() + 2.0..=track.right() - 18.0, shift);
+        let cap = Rect::from_min_size(pos2(cap_x, track.top() + 2.0), vec2(16.0, 14.0));
+        let cap_fill = mix(tokens.raised, mix(tokens.raised, tokens.accent, 0.35), shift);
+        ui.painter().rect(cap, 1.5, cap_fill, Stroke::new(1.0, mix(tokens.border, tokens.accent, shift * 0.7)), StrokeKind::Inside);
+        ui.painter().hline(cap.left() + 1.5..=cap.right() - 1.5, cap.top() + 1.2, Stroke::new(1.0, Color32::from_white_alpha(65)));
+        ui.painter().hline(cap.left() + 1.5..=cap.right() - 1.5, cap.bottom() - 1.2, Stroke::new(1.2, Color32::from_black_alpha(110)));
+        let led = Rect::from_center_size(cap.center(), vec2(3.0, 7.0));
+        ui.painter().rect_filled(led, 1.0, mix(tokens.dim.gamma_multiply(0.45), tokens.good, shift));
+    } else {
+        let track = Rect::from_center_size(pos2(rect.right() - 17.0, rect.top() + 3.0 + title_height * 0.5), vec2(32.0, 18.0));
+        let off = mix(tokens.panel, tokens.dim, 0.35);
+        ui.painter().rect_filled(track, 9.0, mix(off, tokens.accent, shift));
+        if response.has_focus() {
+            ui.painter().rect_stroke(track.expand(2.0), 11.0, Stroke::new(1.5, tokens.accent_ink), StrokeKind::Outside);
+        }
+        let knob = pos2(egui::lerp(track.left() + 9.0..=track.right() - 9.0, shift), track.center().y);
+        ui.painter().circle_filled(knob, 6.6, Color32::WHITE);
     }
-    let knob = pos2(egui::lerp(track.left() + 9.0..=track.right() - 9.0, shift), track.center().y);
-    ui.painter().circle_filled(knob, 6.6, Color32::WHITE);
     response
 }
 
 /// Tabs in one joined strip.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let tokens = t();
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), theme::CONTROL + 2.0), Sense::hover());
-    ui.painter().rect(rect, RADIUS, tokens.field, Stroke::new(1.0, tokens.field_border), StrokeKind::Inside);
+    let bevel = tokens.bevel;
+    let radius = tokens.radius;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), tokens.control_height + 2.0), Sense::hover());
+    ui.painter().rect(rect, radius, tokens.field, Stroke::new(1.0, if bevel { tokens.border } else { tokens.field_border }), StrokeKind::Inside);
     let width = rect.width() / options.len() as f32;
     let mut changed = false;
     for (index, (option, label)) in options.iter().enumerate() {
@@ -178,9 +248,15 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
             changed = true;
         }
         if selected {
-            ui.painter().rect_filled(cell.shrink(3.0), RADIUS - 2, tokens.accent_soft);
+            let inner = cell.shrink(if bevel { 2.5 } else { 3.0 });
+            let ir = radius.saturating_sub(2).max(1);
+            ui.painter().rect_filled(inner, ir, tokens.accent_soft);
+            if bevel {
+                ui.painter().rect_stroke(inner, ir, Stroke::new(1.3, tokens.highlight_edge), StrokeKind::Inside);
+                ui.painter().hline(inner.left() + 2.0..=inner.right() - 2.0, inner.top() + 1.2, Stroke::new(1.0, Color32::from_white_alpha(40)));
+            }
         } else if response.hovered() || response.has_focus() {
-            ui.painter().rect_filled(cell.shrink(3.0), RADIUS - 2, tokens.hover);
+            ui.painter().rect_filled(cell.shrink(3.0), radius.saturating_sub(2).max(1), tokens.hover);
         }
         let ink = if selected { tokens.accent_ink } else { tokens.text };
         let font = if selected { theme::medium(12.5) } else { theme::body(12.5) };
@@ -223,11 +299,38 @@ pub fn ring(painter: &egui::Painter, center: Pos2, radius: f32, fraction: f32, c
 }
 
 pub fn bar(ui: &mut Ui, fraction: f32, color: Color32, height: f32) {
+    let tokens = t();
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    ui.painter().rect_filled(rect, height * 0.5, mix(t().panel, t().dim, 0.25));
+    let bevel = tokens.bevel;
+    let r = if bevel { 2.0 } else { height * 0.5 };
+    ui.painter().rect_filled(rect, r, if bevel { tokens.field } else { mix(tokens.panel, tokens.dim, 0.25) });
     let mut done = rect;
     done.set_width((rect.width() * fraction).max(if fraction > 0.0 { height } else { 0.0 }));
-    ui.painter().rect_filled(done, height * 0.5, color);
+    if bevel {
+        // Sunken 1980s segmented LED bar meter.
+        let inner = rect.shrink(1.5);
+        let step = 8.0;
+        let seg_w = 5.5;
+        let mut x = inner.left();
+        while x + 2.0 < inner.right() {
+            let seg = Rect::from_min_max(pos2(x, inner.top()), pos2((x + seg_w).min(inner.right()), inner.bottom()));
+            let lit = seg.left() < done.right() && fraction > 0.0;
+            let fill = if lit {
+                color
+            } else {
+                mix(tokens.field, tokens.border, 0.16)
+            };
+            ui.painter().rect_filled(seg, 0.5, fill);
+            if lit {
+                ui.painter().hline(seg.left() + 0.5..=seg.right() - 0.5, seg.top() + 0.8, Stroke::new(0.9, Color32::from_white_alpha(80)));
+            }
+            x += step;
+        }
+        ui.painter().rect_stroke(rect, r, Stroke::new(1.1, tokens.border), StrokeKind::Inside);
+        ui.painter().hline(rect.left() + 1.0..=rect.right() - 1.0, rect.top() + 0.8, Stroke::new(1.0, Color32::from_black_alpha(130)));
+    } else {
+        ui.painter().rect_filled(done, r, color);
+    }
 }
 
 /// A drop-down over a full row.
@@ -249,7 +352,7 @@ pub fn choice<T: PartialEq + Copy>(ui: &mut Ui, id: &str, value: &mut T, options
 
 /// A line of advice with an icon, in the colour of its weight.
 pub fn notice(ui: &mut Ui, icon: &str, color: Color32, text: &str) {
-    Frame::new().fill(mix(t().panel, color, if t().dark { 0.14 } else { 0.10 })).corner_radius(RADIUS).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+    Frame::new().fill(mix(t().panel, color, if t().dark { 0.14 } else { 0.10 })).corner_radius(t().radius).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
         ui.horizontal_top(|ui| {
             ui.label(egui::RichText::new(icon).font(theme::icon(16.0)).color(color));
             ui.add(egui::Label::new(egui::RichText::new(text).size(12.0)).wrap());

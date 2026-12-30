@@ -219,6 +219,7 @@ fn next_step(app: &mut App, ui: &mut Ui) {
 
 /// How far a running rip is, in one bar and one line.
 pub fn progress(app: &mut App, ui: &mut Ui, job: &Job) {
+    let bevel = t().bevel;
     let (fraction, line, waiting) = {
         let state = job.state();
         let mut parts = vec![format!("{:.0}%", state.fraction() * 100.0), state.step.clone()];
@@ -232,7 +233,7 @@ pub fn progress(app: &mut App, ui: &mut Ui, job: &Job) {
     };
     ui.horizontal(|ui| {
         let width = (ui.available_width() - 100.0).max(60.0);
-        ui.allocate_ui_with_layout(vec2(width, 26.0), Layout::left_to_right(Align::Center), |ui| bar(ui, fraction, t().accent, 8.0));
+        ui.allocate_ui_with_layout(vec2(width, 26.0), Layout::left_to_right(Align::Center), |ui| bar(ui, fraction, t().accent, if bevel { 10.0 } else { 8.0 }));
         if kit::button(ui, icons::X, "Stop").clicked() {
             job.cancel.cancel();
             app.state.toast(LogLevel::Info, format!("Stopping {}", job.spec.title()));

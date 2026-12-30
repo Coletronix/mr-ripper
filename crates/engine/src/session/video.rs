@@ -294,6 +294,12 @@ fn read<'a>(context: &Context<'_>, work: &WorkDir, backend: &mut Backend, order:
             if stats.bad_sectors > 0 {
                 job.warn(&format!("{} sectors of {} could not be read", stats.bad_sectors, title.name));
             }
+            if stats.dropped_sectors > 0 {
+                job.warn(&format!(
+                    "{} sectors of {} hold no video and were left out. Some discs have them on purpose; in an image or backup they can also be sectors that could not be read when it was made",
+                    stats.dropped_sectors, title.name
+                ));
+            }
             for (index, writer) in &subtitles.0 {
                 let Some(stream) = title.streams.iter().find(|s| s.index == *index) else { continue };
                 if writer.entry_count() == 0 {

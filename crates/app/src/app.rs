@@ -69,12 +69,14 @@ pub struct App {
     shot: Option<PathBuf>,
     shot_after: f64,
     shot_sent: bool,
-    applied: Option<theme::Tokens>,
+    applied: Option<(u64, String, theme::Tokens)>,
+    warned_theme: Option<(u64, String)>,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, args: Args) -> Self {
         theme::install_fonts(&cc.egui_ctx);
+        theme::library::init(!args.demo);
         let mut state = State::new(&cc.egui_ctx, args.demo);
         if args.demo {
             let trouble = args.view.as_deref().filter(|v| v.starts_with("need-"));
@@ -95,8 +97,17 @@ impl App {
         }
         let mut looks = if args.demo { Looks::default() } else { Looks::load() };
         let saved_looks = looks.clone();
-        if let Some(theme) = args.theme {
-            looks.theme = theme;
+        if let Some(theme_arg) = args.theme {
+            let as_path = std::path::Path::new(&theme_arg);
+            if as_path.is_file() {
+                match theme::library::import_file(as_path) {
+                    Ok(ids) if !ids.is_empty() => looks.theme = ids[0].clone(),
+                    Ok(_) => {}
+                    Err(error) => log::warn!("could not load theme {}: {error}", as_path.display()),
+                }
+            } else {
+                looks.theme = theme_arg;
+            }
         }
         if args.accent.is_some() {
             looks.accent = args.accent;
@@ -124,19 +135,38 @@ impl App {
             shot_after: args.shot_after,
             shot_sent: false,
             applied: None,
+            warned_theme: None,
         }
     }
 
     fn apply_looks(&mut self, ctx: &egui::Context) {
-        let id = match self.looks.theme.as_str() {
+        if let Some(imported) = self.state.imported_theme.take() {
+            self.looks.theme = imported;
+        }
+        let requested = match self.looks.theme.as_str() {
             "system" if ctx.input(|i| i.raw.system_theme) == Some(egui::Theme::Light) => "light",
             "system" => "dark",
-            id => id,
+            id => theme::library::canonical(id),
         };
-        let tokens = theme::resolve(id, self.looks.accent);
-        if self.applied != Some(tokens) {
-            theme::apply(ctx, tokens);
-            self.applied = Some(tokens);
+        let generation = theme::library::generation();
+        let (effective_id, base_tokens, decor) = match (theme::library::tokens(requested), theme::library::decor(requested)) {
+            (Ok(tokens), Ok(decor)) => (requested, tokens, decor),
+            (Err(err), _) | (_, Err(err)) => {
+                let key = (generation, requested.to_owned());
+                if self.warned_theme.as_ref() != Some(&key) {
+                    self.warned_theme = Some(key);
+                    self.state.toast(mrr_core::LogLevel::Warning, format!("Theme “{requested}” could not be used ({err}); using Dark."));
+                }
+                (theme::library::DEFAULT, theme::library::default_tokens(), None)
+            }
+        };
+        let tokens = theme::with_accent(base_tokens, self.looks.accent);
+        let same = self.applied.as_ref().is_some_and(|(prev_gen, prev_id, prev_tokens)| {
+            *prev_gen == generation && prev_id == effective_id && *prev_tokens == tokens
+        });
+        if !same {
+            theme::apply(ctx, tokens, decor);
+            self.applied = Some((generation, effective_id.to_owned(), tokens));
         }
         if (ctx.zoom_factor() - self.looks.zoom).abs() > 0.001 {
             ctx.set_zoom_factor(self.looks.zoom);
@@ -183,9 +213,11 @@ impl eframe::App for App {
         ui.painter().rect_filled(full, 0, theme::t().base);
         let side = Rect::from_min_size(full.min, vec2(shell::SIDEBAR, full.height()));
         let page = Rect::from_min_max(pos2(side.right(), full.top()), full.max);
-        shell::sidebar(self, ui, side);
-        shell::top_strip(ui, Rect::from_min_size(page.min, vec2(page.width(), shell::TOP)));
         let body = Rect::from_min_max(page.min + vec2(0.0, shell::TOP), page.max);
+        theme::decor::backdrop(ui.painter(), body);
+        theme::decor::page_frame(ui.painter(), body);
+        shell::sidebar(self, ui, side);
+        shell::top_strip(self, ui, Rect::from_min_size(page.min, vec2(page.width(), shell::TOP)));
         let mut child = ui.new_child(UiBuilder::new().max_rect(body).id_salt("page"));
         child.set_clip_rect(body);
         match self.place {
@@ -214,5 +246,16 @@ impl eframe::App for App {
         if !self.state.dispatcher.finish(std::time::Duration::from_secs(3), &Default::default()) {
             log::warn!("Closed while plugins were at work: a running script goes on, but events still waiting are not passed on");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_older_window_file_is_read() {
+        let looks: Looks = serde_json::from_str(r#"{"theme":"vinyl","accent":null,"theme_labels":true}"#).unwrap();
+        assert_eq!((looks.theme.as_str(), looks.zoom), ("vinyl", 1.0));
     }
 }

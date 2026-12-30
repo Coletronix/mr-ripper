@@ -1,0 +1,52 @@
+{
+  "format": "mr-ripper-theme/1",
+  "id": "dark",
+  "name": "Dark",
+  "description": "Default dark theme. Every other theme builds on this or Light.",
+  "dark": true,
+  "shape": {
+    "bevel": false,
+    "radius": 6,
+    "panel_radius": 10,
+    "window_radius": 12,
+    "menu_radius": 10,
+    "control_height": 30.0,
+    "window_shadow": { "offset": [0, 10], "blur": 32, "spread": 0 },
+    "popup_shadow": { "offset": [0, 4], "blur": 14, "spread": 0 }
+  },
+  "spacing": {
+    "item": [8.0, 6.0],
+    "button_padding": [12.0, 6.0],
+    "menu_margin": 6
+  },
+  "text": {
+    "body": 13.0,
+    "button": 13.0,
+    "small": 11.5,
+    "monospace": 12.0,
+    "heading": 17.0
+  },
+  "colors": {
+    "side": "#131315",
+    "base": "#1a1a1d",
+    "panel": "#222226",
+    "raised": "#2a2a2f",
+    "border": "#35353b",
+    "field": "#151517",
+    "field_border": "#43434b",
+    "hover": "#303036",
+    "text": "#ededf0",
+    "dim": "#a0a0aa",
+    "accent": "#f26a21",
+    "accent_soft": "#4a2816",
+    "accent_ink": "#ffb48a",
+    "on_accent": "#1c0d04",
+    "good": "#4fc37f",
+    "warning": "#f0b04a",
+    "error": "#f4696b",
+    "highlight_edge": "@accent",
+    "chrome_ink": "@dim",
+    "window_shadow_color": "#0000006e",
+    "popup_shadow_color": "#0000006e"
+  }
+}

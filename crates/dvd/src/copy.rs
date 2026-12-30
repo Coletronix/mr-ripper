@@ -7,7 +7,7 @@ use crate::mpeg::{
 };
 use crate::reader::VtsVobMap;
 use crate::vobsub::{SubpictureInfo, SubtitleSink};
-use mrr_core::{CancelToken, Error, Event, EventSink, Progress, Result, SECTOR, SectorReader};
+use mrr_core::{CancelToken, Error, Event, EventSink, LogLevel, Progress, Result, SECTOR, SectorReader, SpeedEma};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,8 @@ pub struct CopyStats {
     pub recovered_sectors: u64,
     pub nav_packs_dropped: u64,
     pub padding_packs: u64,
+    /// Sectors that were read but hold no MPEG pack, such as zeros; they are left out.
+    pub dropped_sectors: u64,
 }
 
 /// One cell in a title's PGC sequence, ready for angle selection and playback.
@@ -60,6 +62,8 @@ pub(crate) struct TitlePlan {
     pub vts_nr: u8,
     pub angles: u8,
     pub all_cells: Vec<PlannedCell>,
+    /// Cells left out because no player reaches them, as `PGC/cell`.
+    pub left_out: Vec<String>,
     pub subpictures: Vec<SubpictureInfo>,
 }
 
@@ -201,9 +205,10 @@ struct ProgressTracker<'a> {
     sink: &'a dyn EventSink,
     total_bytes: u64,
     done_bytes: u64,
-    started: Instant,
+    last_done_bytes: u64,
+    last_sample: Instant,
     last_emit: Instant,
-    smoothed_bps: f64,
+    speed: SpeedEma,
     last_lba: Option<u64>,
 }
 
@@ -214,9 +219,10 @@ impl<'a> ProgressTracker<'a> {
             sink,
             total_bytes,
             done_bytes: 0,
-            started: now,
+            last_done_bytes: 0,
+            last_sample: now,
             last_emit: now.checked_sub(PROGRESS_INTERVAL).unwrap_or(now),
-            smoothed_bps: 0.0,
+            speed: SpeedEma::default(),
             last_lba: None,
         }
     }
@@ -231,21 +237,15 @@ impl<'a> ProgressTracker<'a> {
     }
 
     fn emit(&mut self, now: Instant) {
-        let elapsed = now.duration_since(self.started).as_secs_f64();
-        let inst_bps = if elapsed > 0.0 {
-            self.done_bytes as f64 / elapsed
-        } else {
-            0.0
-        };
-        if self.smoothed_bps == 0.0 {
-            self.smoothed_bps = inst_bps;
-        } else {
-            self.smoothed_bps = 0.7 * self.smoothed_bps + 0.3 * inst_bps;
-        }
+        let dt = now.saturating_duration_since(self.last_sample);
+        let delta_bytes = self.done_bytes.saturating_sub(self.last_done_bytes);
+        let bps = self.speed.update(delta_bytes, dt);
+        self.last_done_bytes = self.done_bytes;
+        self.last_sample = now;
         self.sink.send(Event::Progress(Progress {
             done: self.done_bytes.min(self.total_bytes.max(self.done_bytes)),
             total: self.total_bytes,
-            bytes_per_second: self.smoothed_bps,
+            bytes_per_second: bps,
             lba: self.last_lba,
         }));
         self.last_emit = now;
@@ -278,6 +278,16 @@ pub(crate) fn copy_title_impl(
 
     if let Some(sub_sink) = subs.as_deref_mut() {
         sub_sink.init(&plan.subpictures)?;
+    }
+
+    if !plan.left_out.is_empty() {
+        sink.send(Event::Log {
+            level: LogLevel::Info,
+            message: format!(
+                "Left out what the disc's own commands always jump over (PGC/cell): {}",
+                plan.left_out.join(", ")
+            ),
+        });
     }
 
     let enabled_substreams: Vec<u8> = plan.subpictures.iter().map(|s| s.substream_id).collect();
@@ -616,6 +626,13 @@ fn process_pack(
     }
 
     let info = rewrite_pack_timestamps(pack, clock.delta)?;
+    if info.scr_base.is_none() {
+        // Non-MPEG-2 sector (e.g. all-zero RipGuard/ARccOS dummy sector): drop it rather than
+        // writing raw garbage bytes into the MPEG-2 program stream. It is counted, as an image of
+        // a damaged disc has zeros where sectors could not be read.
+        stats.dropped_sectors += 1;
+        return Ok(());
+    }
     clock.ensure_initialized_from_data(
         info.first_pts,
         info.scr_base.map(|b| (b, info.scr_ext)),

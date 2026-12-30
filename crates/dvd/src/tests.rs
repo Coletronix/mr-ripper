@@ -1151,6 +1151,356 @@ fn css_helpers_are_sane() {
     let _ = crate::css_available();
 }
 
+/// Append a PGC command table (`PGC_CMDT`) and cell command numbers onto a single-PGC VTSI built
+/// by `build_vtsi`.
+fn attach_pgc_commands(
+    vtsi: Vec<u8>,
+    pre_commands: &[[u8; 8]],
+    cell_commands: &[[u8; 8]],
+    cell_cmd_nrs: &[u8],
+) -> Vec<u8> {
+    attach_all_pgc_commands(vtsi, pre_commands, &[], cell_commands, cell_cmd_nrs)
+}
+
+fn attach_all_pgc_commands(
+    mut vtsi: Vec<u8>,
+    pre_commands: &[[u8; 8]],
+    post_commands: &[[u8; 8]],
+    cell_commands: &[[u8; 8]],
+    cell_cmd_nrs: &[u8],
+) -> Vec<u8> {
+    let pgcit_base = 2 * SECTOR;
+    let pgc_rel = u32::from_be_bytes(vtsi[pgcit_base + 12..pgcit_base + 16].try_into().unwrap()) as usize;
+    let pgc_off = pgcit_base + pgc_rel;
+    let cell_pb_off = u16::from_be_bytes(vtsi[pgc_off + 0xE8..pgc_off + 0xEA].try_into().unwrap()) as usize;
+    for (idx, &cmd_nr) in cell_cmd_nrs.iter().enumerate() {
+        vtsi[pgc_off + cell_pb_off + idx * 24 + 3] = cmd_nr;
+    }
+
+    let cmdt_len = 8 + (pre_commands.len() + post_commands.len() + cell_commands.len()) * 8;
+    let cmd_rel = vtsi.len() - pgc_off;
+    vtsi.resize(vtsi.len() + cmdt_len, 0);
+    let cmd_off = pgc_off + cmd_rel;
+    vtsi[pgc_off + 0xE4..pgc_off + 0xE6].copy_from_slice(&(cmd_rel as u16).to_be_bytes());
+    vtsi[cmd_off..cmd_off + 2].copy_from_slice(&(pre_commands.len() as u16).to_be_bytes());
+    vtsi[cmd_off + 2..cmd_off + 4].copy_from_slice(&(post_commands.len() as u16).to_be_bytes());
+    vtsi[cmd_off + 4..cmd_off + 6].copy_from_slice(&(cell_commands.len() as u16).to_be_bytes());
+    vtsi[cmd_off + 6..cmd_off + 8].copy_from_slice(&((cmdt_len - 1) as u16).to_be_bytes());
+    let mut cur = cmd_off + 8;
+    for cmd in pre_commands.iter().chain(post_commands) {
+        vtsi[cur..cur + 8].copy_from_slice(cmd);
+        cur += 8;
+    }
+    for cmd in cell_commands {
+        vtsi[cur..cur + 8].copy_from_slice(cmd);
+        cur += 8;
+    }
+    let pgcit_last = (vtsi.len() - pgcit_base - 1) as u32;
+    vtsi[pgcit_base + 4..pgcit_base + 8].copy_from_slice(&pgcit_last.to_be_bytes());
+    vtsi
+}
+
+#[test]
+fn ripguard_cell_commands_skip_decoy_cells_and_drop_zero_sectors() {
+    // Reproduces Disney RipGuard / ARccOS layout (e.g. Pirates of the Caribbean: Dead Man's Chest):
+    // - Cell 1 (sectors 0..=1) has cell_cmd=1 (`LinkCN 3`), jumping straight over Cell 2.
+    // - Cell 2 (sectors 2..=5) is an unplayed decoy cell (even with bogus/zeroed data).
+    // - Cell 3 (sectors 6..=8) is the real movie (with one stray all-zero sector dropped cleanly),
+    //   and has cell_cmd=2 (`LinkTailPGC`), skipping trailing decoy Cell 4 (which even points past VOB end).
+    let mut vob = Vec::new();
+    // Cell 1 (sectors 0..=1): NAV + 1 video pack (marker 0x11)
+    vob.extend_from_slice(&make_nav_pack(0, 90_000, 135_000, 0, 1, 0, 0, 0, 0));
+    vob.extend_from_slice(&make_video_pack(10_000, 90_000, None, 0x11, false));
+    // Cell 2 (sectors 2..=5): unplayed RipGuard decoy (marker 0xEE — must NOT appear in output!)
+    vob.extend_from_slice(&make_nav_pack(0, 90_000, 900_000, 2, 3, 0, 0, 0, 0));
+    vob.extend_from_slice(&[0u8; SECTOR]);
+    vob.extend_from_slice(&make_video_pack(10_000, 500_000, None, 0xEE, false));
+    vob.extend_from_slice(&make_video_pack(20_000, 800_000, None, 0xEE, false));
+    // Cell 3 (sectors 6..=8): real movie — NAV + valid video pack (0x22) + stray all-zero dummy sector
+    vob.extend_from_slice(&make_nav_pack(0, 90_000, 180_000, 6, 2, 0, 0, 0, 0));
+    vob.extend_from_slice(&make_video_pack(10_000, 90_000, None, 0x22, false));
+    vob.extend_from_slice(&[0u8; SECTOR]);
+
+    let vmgi = build_vmgi(
+        1,
+        &[SynthTitleSrp {
+            multi_pgc: false,
+            nr_of_angles: 1,
+            nr_of_ptts: 2,
+            vts_nr: 1,
+            vts_ttn: 1,
+        }],
+    );
+    let cells = vec![
+        SynthCell {
+            block_mode: 0,
+            block_type: 0,
+            interleaved: false,
+            stc_discontinuity: true,
+            bcd_time: [0, 0, 0, 0xD5], // 00:00:00.15
+            first_sector: 0,
+            first_ilvu_end_sector: 0,
+            last_sector: 1,
+            vob_id: 1,
+            cell_id: 1,
+        },
+        SynthCell {
+            block_mode: 0,
+            block_type: 0,
+            interleaved: false,
+            stc_discontinuity: true,
+            bcd_time: [0, 0, 0, 0xD5],
+            first_sector: 2,
+            first_ilvu_end_sector: 0,
+            last_sector: 5,
+            vob_id: 2,
+            cell_id: 1,
+        },
+        SynthCell {
+            block_mode: 0,
+            block_type: 0,
+            interleaved: false,
+            stc_discontinuity: true,
+            bcd_time: [0, 0, 5, 0xC0], // 00:00:05.00
+            first_sector: 6,
+            first_ilvu_end_sector: 0,
+            last_sector: 8,
+            vob_id: 3,
+            cell_id: 1,
+        },
+        // Trailing decoy cell pointing past the end of the VOB — skipped by LinkTailPGC!
+        SynthCell {
+            block_mode: 0,
+            block_type: 0,
+            interleaved: false,
+            stc_discontinuity: true,
+            bcd_time: [0, 0, 1, 0xC0],
+            first_sector: 9999,
+            first_ilvu_end_sector: 0,
+            last_sector: 10050,
+            vob_id: 4,
+            cell_id: 1,
+        },
+    ];
+    let vtsi = build_vtsi(&SynthVtsi {
+        video_b0: 0x4C,
+        video_b1: 0x00,
+        audio_attrs: vec![],
+        subp_attrs: vec![],
+        ptts: vec![vec![(1, 1), (1, 2)]],
+        pgcs: vec![SynthPgc {
+            entry_id: 0x81,
+            next_pgc_nr: 0,
+            audio_control: [0; 8],
+            subp_control: [0; 32],
+            palette: [0; 16],
+            program_map: vec![1, 3],
+            cells,
+        }],
+    });
+    // cell_cmd[1] = LinkCN 3 (20 07 00 00 00 00 00 03), cell_cmd[2] = LinkTailPGC (20 01 00 00 00 00 00 0d)
+    let vtsi = attach_pgc_commands(
+        vtsi,
+        &[],
+        &[
+            [0x20, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03],
+            [0x20, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0D],
+        ],
+        &[1, 0, 2, 0],
+    );
+
+    let mut fs = MemFs::new();
+    fs.insert("VIDEO_TS/VIDEO_TS.IFO", vmgi, None);
+    fs.insert("VIDEO_TS/VTS_01_0.IFO", vtsi, None);
+    fs.insert("VIDEO_TS/VTS_01_1.VOB", vec![0u8; vob.len()], Some(vec![Extent { lba: 0, bytes: vob.len() as u64 }]));
+
+    let scan_res = scan(&mut fs).expect("scan succeeds despite out-of-range skipped trailing decoy");
+    assert_eq!(scan_res.titles.len(), 1);
+    assert_eq!(scan_res.titles[0].segments, "1/1,3/1");
+    assert_eq!(scan_res.titles[0].chapters.len(), 2);
+
+    let mut reader = MemSectorReader::new(0, vob);
+    let mut out = Vec::new();
+    let told = Mutex::new(String::new());
+    let sink = |event: Event| {
+        if let Event::Log { message, .. } = event {
+            told.lock().unwrap().push_str(&message);
+        }
+    };
+    let stats = scan_res
+        .copy_title(1, &mut reader, &mut out, None, &sink, &CancelToken::new())
+        .expect("copy succeeds");
+    assert_eq!(stats.dropped_sectors, 1);
+    assert!(told.lock().unwrap().contains("1/2, 1/4"), "{told:?}");
+    // Only the 2 real video packs (0x11 from Cell 1 and 0x22 from Cell 3) — Cell 2 and zero sector dropped!
+    assert_eq!(out.len(), 2 * SECTOR);
+    assert_eq!(out[28], 0x11);
+    assert_eq!(out[SECTOR + 28], 0x22);
+}
+
+#[test]
+fn pre_command_linkcn_skips_leading_decoy_and_backward_link_does_not_loop() {
+    let mut vob = Vec::new();
+    // Cell 1 (sectors 0..=1): leading decoy skipped by pre-command LinkCN 2
+    vob.extend_from_slice(&make_nav_pack(0, 90_000, 135_000, 0, 1, 0, 0, 0, 0));
+    vob.extend_from_slice(&make_video_pack(10_000, 90_000, None, 0xAA, false));
+    // Cell 2 (sectors 2..=3): real cell with a backward LinkCN 1 (menu loop — must NOT loop!)
+    vob.extend_from_slice(&make_nav_pack(0, 90_000, 180_000, 2, 1, 0, 0, 0, 0));
+    vob.extend_from_slice(&make_video_pack(10_000, 90_000, None, 0x55, false));
+
+    let vmgi = build_vmgi(
+        1,
+        &[SynthTitleSrp {
+            multi_pgc: false,
+            nr_of_angles: 1,
+            nr_of_ptts: 1,
+            vts_nr: 1,
+            vts_ttn: 1,
+        }],
+    );
+    let cells = vec![
+        SynthCell {
+            block_mode: 0,
+            block_type: 0,
+            interleaved: false,
+            stc_discontinuity: true,
+            bcd_time: [0, 0, 0, 0xD5],
+            first_sector: 0,
+            first_ilvu_end_sector: 0,
+            last_sector: 1,
+            vob_id: 1,
+            cell_id: 1,
+        },
+        SynthCell {
+            block_mode: 0,
+            block_type: 0,
+            interleaved: false,
+            stc_discontinuity: true,
+            bcd_time: [0, 0, 3, 0xC0],
+            first_sector: 2,
+            first_ilvu_end_sector: 0,
+            last_sector: 3,
+            vob_id: 2,
+            cell_id: 1,
+        },
+    ];
+    let vtsi = build_vtsi(&SynthVtsi {
+        video_b0: 0x4C,
+        video_b1: 0x00,
+        audio_attrs: vec![],
+        subp_attrs: vec![],
+        ptts: vec![vec![(1, 1)]],
+        pgcs: vec![SynthPgc {
+            entry_id: 0x81,
+            next_pgc_nr: 0,
+            audio_control: [0; 8],
+            subp_control: [0; 32],
+            palette: [0; 16],
+            program_map: vec![2],
+            cells,
+        }],
+    });
+    // pre[1] = Set GPRM1 = 1 (benign), pre[2] = LinkCN 2; cell_cmd[1] = LinkCN 1 (backward, ignored)
+    let vtsi = attach_pgc_commands(
+        vtsi,
+        &[
+            [0x71, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00],
+            [0x20, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02],
+        ],
+        &[[0x20, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01]],
+        &[0, 1],
+    );
+
+    let mut fs = MemFs::new();
+    fs.insert("VIDEO_TS/VIDEO_TS.IFO", vmgi, None);
+    fs.insert("VIDEO_TS/VTS_01_0.IFO", vtsi, None);
+    fs.insert("VIDEO_TS/VTS_01_1.VOB", vec![0u8; vob.len()], Some(vec![Extent { lba: 0, bytes: vob.len() as u64 }]));
+
+    let scan_res = scan(&mut fs).expect("scan succeeds");
+    assert_eq!(scan_res.titles[0].segments, "2/1");
+
+    let mut reader = MemSectorReader::new(0, vob);
+    let mut out = Vec::new();
+    scan_res
+        .copy_title(1, &mut reader, &mut out, None, &NullSink, &CancelToken::new())
+        .expect("copy succeeds");
+    assert_eq!(out.len(), SECTOR);
+    assert_eq!(out[28], 0x55);
+}
+
+const LINK_CELL_3: [u8; 8] = [0x20, 0x07, 0, 0, 0, 0, 0, 3];
+const LINK_TAIL: [u8; 8] = [0x20, 0x01, 0, 0, 0, 0, 0, 0x0D];
+
+/// One PGC of cells with one sector and program each, used by one title per entry of `ptts`.
+/// Returns each title's segments and chapter count.
+fn plan_with_commands(cells: u8, ptts: Vec<Vec<(u16, u16)>>, pre: &[[u8; 8]], post: &[[u8; 8]], cell_commands: &[[u8; 8]], cell_cmd_nrs: &[u8]) -> Vec<(String, usize)> {
+    let srps: Vec<SynthTitleSrp> = (1..=ptts.len())
+        .map(|n| SynthTitleSrp { multi_pgc: false, nr_of_angles: 1, nr_of_ptts: ptts[n - 1].len() as u16, vts_nr: 1, vts_ttn: n as u8 })
+        .collect();
+    let synth = (0..cells).map(|n| SynthCell {
+        block_mode: 0,
+        block_type: 0,
+        interleaved: false,
+        stc_discontinuity: true,
+        bcd_time: [0, 0x40, 0, 0xC0],
+        first_sector: u32::from(n),
+        first_ilvu_end_sector: 0,
+        last_sector: u32::from(n),
+        vob_id: 1,
+        cell_id: n + 1,
+    });
+    let vtsi = build_vtsi(&SynthVtsi {
+        video_b0: 0x4C,
+        video_b1: 0x00,
+        audio_attrs: vec![],
+        subp_attrs: vec![],
+        ptts,
+        pgcs: vec![SynthPgc {
+            entry_id: 0x81,
+            next_pgc_nr: 0,
+            audio_control: [0; 8],
+            subp_control: [0; 32],
+            palette: [0; 16],
+            program_map: (1..=cells).collect(),
+            cells: synth.collect(),
+        }],
+    });
+    let bytes = usize::from(cells) * SECTOR;
+    let mut fs = MemFs::new();
+    fs.insert("VIDEO_TS/VIDEO_TS.IFO", build_vmgi(1, &srps), None);
+    fs.insert("VIDEO_TS/VTS_01_0.IFO", attach_all_pgc_commands(vtsi, pre, post, cell_commands, cell_cmd_nrs), None);
+    fs.insert("VIDEO_TS/VTS_01_1.VOB", vec![0u8; bytes], Some(vec![Extent { lba: 0, bytes: bytes as u64 }]));
+    scan(&mut fs).unwrap().titles.into_iter().map(|t| (t.segments, t.chapters.len())).collect()
+}
+
+#[test]
+fn episodes_that_end_with_a_link_to_the_menu_are_all_kept() {
+    let all = "1/1,1/2,1/3";
+    let one_title = plan_with_commands(3, vec![vec![(1, 1), (1, 2), (1, 3)]], &[], &[], &[LINK_TAIL], &[1, 1, 1]);
+    assert_eq!(one_title, [(all.to_owned(), 3)]);
+    // Three titles share the PGC, each with its own episode as a chapter.
+    let three = plan_with_commands(3, vec![vec![(1, 1)], vec![(1, 2)], vec![(1, 3)]], &[], &[], &[LINK_TAIL], &[1, 1, 1]);
+    assert_eq!(three.len(), 3);
+    assert!(three.iter().all(|(segments, _)| segments == all), "{three:?}");
+}
+
+#[test]
+fn a_cell_stays_if_anything_can_lead_to_it() {
+    let segments = |pre: &[[u8; 8]], post: &[[u8; 8]], command: [u8; 8]| plan_with_commands(4, vec![vec![(1, 1)]], pre, post, &[command, LINK_TAIL], &[1, 0, 2, 0]).remove(0).0;
+    // Cell 1 always jumps to 3, which ends: 2 and 4 are decoys.
+    assert_eq!(segments(&[], &[], LINK_CELL_3), "1/1,1/3");
+    // The same jump, but only if a register is equal to something.
+    let sometimes = [0x20, 0xA7, 0, 1, 0, 1, 0, 3];
+    assert_eq!(segments(&[], &[], sometimes), "1/1,1/2,1/3");
+    // Compare types that end with a sub-instruction are conditions as well.
+    let compare_then_tail = [0x80, 0x20, 0, 1, 0, 1, 0, 0x0D];
+    assert_eq!(segments(&[], &[], compare_then_tail), "1/1,1/2,1/3");
+    // "Play all" goes on from the post-commands.
+    assert_eq!(segments(&[], &[[0x20, 0xA7, 0, 1, 0, 1, 0, 4]], LINK_CELL_3), "1/1,1/3,1/4");
+    // Pre-commands that jump only sometimes add a way in.
+    assert_eq!(segments(&[[0x20, 0xA7, 0, 1, 0, 1, 0, 2]], &[], LINK_CELL_3), "1/1,1/2,1/3");
+}
+
 fn build_single_title_scan(
     cells: Vec<SynthCell>,
     vob_bytes: usize,

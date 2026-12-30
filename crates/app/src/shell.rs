@@ -35,8 +35,28 @@ fn item(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, item: &Item<'_>
     let response = ui.interact(rect, ui.scope_id().with(id), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, item.selected, item.title));
     let hot = response.hovered() || response.has_focus();
+    let bevel = tokens.bevel;
     if item.selected || hot {
-        ui.painter().rect_filled(rect, 8, if item.selected { tokens.accent_soft } else { tokens.hover });
+        let r = if bevel { tokens.radius } else { 8 };
+        ui.painter().rect_filled(rect, r, if item.selected { tokens.accent_soft } else { tokens.hover });
+        if bevel {
+            let stroke = if item.selected {
+                Stroke::new(1.3, tokens.highlight_edge)
+            } else {
+                Stroke::new(1.0, tokens.border)
+            };
+            ui.painter().rect_stroke(rect, r, stroke, StrokeKind::Inside);
+            ui.painter().hline(rect.left() + 2.0..=rect.right() - 2.0, rect.top() + 1.0, Stroke::new(1.0, Color32::from_white_alpha(28)));
+            ui.painter().hline(rect.left() + 2.0..=rect.right() - 2.0, rect.bottom() - 1.0, Stroke::new(1.0, Color32::from_black_alpha(95)));
+            if item.selected {
+                // Classic hardware indicator bar on the left edge of the selected row.
+                let notch = Rect::from_min_size(pos2(rect.left() + 2.0, rect.top() + 6.0), vec2(3.5, rect.height() - 12.0));
+                ui.painter().rect_filled(notch, 1, tokens.error);
+            }
+        }
+    } else if bevel {
+        // Subtle 1980s studio keycap outline on idle sidebar switches.
+        ui.painter().rect_stroke(rect.shrink(1.0), tokens.radius, Stroke::new(0.8, Color32::from_white_alpha(14)), StrokeKind::Inside);
     }
     let ink = if item.selected { tokens.accent_ink } else { tokens.text };
     let spot = pos2(rect.left() + 23.0, rect.center().y);
@@ -76,15 +96,30 @@ fn label(ui: &mut Ui, text: &str) {
 
 pub fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect) {
     let tokens = t();
+    let bevel = tokens.bevel;
     ui.painter().rect_filled(rect, 0, tokens.side);
-    ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, tokens.border));
+    theme::decor::sidebar(ui.painter(), rect);
+    ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(if bevel { 1.5 } else { 1.0 }, tokens.border));
     move_window(ui, Rect::from_min_size(rect.min, vec2(rect.width(), 54.0)), "side top");
 
     let left = rect.left() + if cfg!(target_os = "macos") { 84.0 } else { 18.0 };
     let badge = Rect::from_min_size(pos2(left, rect.top() + 15.0), vec2(26.0, 26.0));
-    ui.painter().rect_filled(badge, 7, tokens.accent);
-    ui.painter().circle_stroke(badge.center(), 7.6, Stroke::new(2.0, tokens.on_accent));
-    ui.painter().circle_filled(badge.center(), 2.4, tokens.on_accent);
+    if bevel {
+        // Chunky 1980s chrome-beveled backlit indicator keycap badge.
+        ui.painter().rect_filled(badge, 2, Color32::from_rgb(0xb4, 0xb9, 0xb0));
+        ui.painter().hline(badge.x_range(), badge.top() + 0.6, Stroke::new(1.2, Color32::from_white_alpha(170)));
+        ui.painter().vline(badge.left() + 0.6, badge.y_range(), Stroke::new(1.2, Color32::from_white_alpha(140)));
+        ui.painter().hline(badge.x_range(), badge.bottom() - 0.6, Stroke::new(1.4, Color32::from_black_alpha(150)));
+        ui.painter().vline(badge.right() - 0.6, badge.y_range(), Stroke::new(1.4, Color32::from_black_alpha(140)));
+        let lens = badge.shrink(3.5);
+        ui.painter().rect_filled(lens, 1, mix(tokens.good, Color32::BLACK, 0.25));
+        ui.painter().rect_filled(Rect::from_min_size(lens.min, vec2(lens.width(), lens.height() * 0.45)), 1, mix(tokens.good, Color32::WHITE, 0.45));
+        ui.painter().circle_stroke(lens.center(), 5.5, Stroke::new(1.4, Color32::from_rgb(0x0c, 0x22, 0x10)));
+    } else {
+        ui.painter().rect_filled(badge, 7, tokens.accent);
+        ui.painter().circle_stroke(badge.center(), 7.6, Stroke::new(2.0, tokens.on_accent));
+        ui.painter().circle_filled(badge.center(), 2.4, tokens.on_accent);
+    }
     ui.painter().text(pos2(badge.right() + 10.0, badge.center().y), Align2::LEFT_CENTER, "Mr. Ripper", theme::semibold(15.0), tokens.text);
 
     let inner = Rect::from_min_max(rect.min + vec2(10.0, 52.0), rect.max - vec2(11.0, 10.0));
@@ -197,8 +232,18 @@ fn move_window(ui: &mut Ui, rect: Rect, id: &str) {
 }
 
 /// The empty strip over a page: moves the window and holds its buttons.
-pub fn top_strip(ui: &mut Ui, rect: Rect) {
+pub fn top_strip(_app: &App, ui: &mut Ui, rect: Rect) {
     move_window(ui, rect, "top");
+    let decorated = theme::decor::top_bar(ui.painter(), rect);
+    if decorated {
+        // Stamped industrial title centered across the decorated hardware top bar.
+        let tokens = t();
+        let title = "MR. RIPPER";
+        let font = theme::semibold(19.0);
+        let center = pos2(rect.center().x - 24.0, rect.center().y);
+        ui.painter().text(center + vec2(0.0, 1.0), Align2::CENTER_CENTER, title, font.clone(), Color32::from_white_alpha(65));
+        ui.painter().text(center, Align2::CENTER_CENTER, title, font, tokens.chrome_ink);
+    }
     if cfg!(target_os = "macos") {
         return;
     }
@@ -206,14 +251,15 @@ pub fn top_strip(ui: &mut Ui, rect: Rect) {
     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
     let mut row = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 0.0))).layout(Layout::right_to_left(Align::Center)).id_salt("window buttons"));
     row.spacing_mut().item_spacing.x = 2.0;
+    let idle_ink = if decorated { t().chrome_ink } else { t().dim };
     let mut button = |icon: &str, tip: &str, danger: bool, command: ViewportCommand| {
         let (rect, response) = row.allocate_exact_size(vec2(36.0, 28.0), Sense::click());
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, tip));
         let hot = response.hovered();
         if hot {
-            row.painter().rect_filled(rect, 6, if danger { t().error } else { t().hover });
+            row.painter().rect_filled(rect, 6, if danger { t().error } else if decorated { Color32::from_black_alpha(38) } else { t().hover });
         }
-        kit::icon_text(&row, rect.center(), icon, 14.0, if hot && danger { Color32::WHITE } else { t().dim });
+        kit::icon_text(&row, rect.center(), icon, 14.0, if hot && danger { Color32::WHITE } else { idle_ink });
         if response.clicked() {
             ctx.send_viewport_cmd(command);
         }
@@ -226,6 +272,7 @@ pub fn top_strip(ui: &mut Ui, rect: Rect) {
 
 /// Without system decorations the window has to offer its own edges to pull.
 pub fn resize_edges(ui: &mut Ui, full: Rect) {
+    theme::decor::window(ui.painter(), full);
     if cfg!(target_os = "macos") || ui.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)) {
         return;
     }

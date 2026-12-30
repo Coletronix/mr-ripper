@@ -53,7 +53,7 @@ fn args() -> Result<Args, String> {
                 parsed.size = Some([w.parse().map_err(|_| "bad width")?, h.parse().map_err(|_| "bad height")?]);
             }
             "--help" | "-h" => {
-                println!("mr-ripper [--theme ID] [--demo] [ISO or folder...]");
+                println!("mr-ripper [--theme ID|FILE] [--demo] [ISO or folder...]");
                 std::process::exit(0);
             }
             "--version" => {
