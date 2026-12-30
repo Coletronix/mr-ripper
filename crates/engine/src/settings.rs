@@ -240,7 +240,9 @@ pub fn config_dir() -> PathBuf {
 }
 
 impl Settings {
-    /// Where films are looked up, when they are named for Jellyfin.
+    /// Where films are looked up, when they are named for Jellyfin and the lookup is on: free Wikidata + Wikipedia +
+    /// IMDb public artwork by default (no login or API key needed), or TMDB when the user adds an optional TMDB key.
+    /// Other layouts send nothing online and get no `movie.nfo` or poster.
     pub fn film_database(&self) -> Option<Database> {
         let wanted = self.film_lookup && self.names() == Some(Names::Jellyfin);
         wanted.then(|| Tmdb::new(&self.tmdb_key).map_or_else(|| Database::Wikidata(Default::default()), Database::Tmdb))

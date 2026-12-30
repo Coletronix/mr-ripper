@@ -11,6 +11,8 @@ pub enum TrayState {
     Open,
     Empty,
     Loaded,
+    /// A disc is in the tray, but the drive firmware rejected it as incompatible or unrecognized.
+    Incompatible,
     /// A rip or scan is using the drive, so it was not asked.
     Busy,
 }
@@ -21,6 +23,7 @@ impl TrayState {
             Self::Open => "tray open",
             Self::Empty => "no disc",
             Self::Loaded => "disc in",
+            Self::Incompatible => "unrecognized disc",
             Self::Busy => "busy",
         }
     }
@@ -60,6 +63,7 @@ fn poll(resources: &Resources, last: &[DriveStatus]) -> Vec<DriveStatus> {
             } else {
                 match Drive::open(&info.path).and_then(|mut drive| Ok((drive.media_state()?, drive.sector_count()))) {
                     Ok((MediaState::Ready, sectors)) => (TrayState::Loaded, sectors),
+                    Ok((MediaState::Incompatible, _)) => (TrayState::Incompatible, 0),
                     Ok((MediaState::TrayOpen, _)) => (TrayState::Open, 0),
                     Ok((MediaState::NoDisc | MediaState::Loading, _)) => (TrayState::Empty, 0),
                     Err(error) => {
@@ -99,6 +103,27 @@ impl Watcher {
         });
         Self(stop)
     }
+}
+
+/// What tells this disc from the next one put in the same drive: its size, and the sector that holds a data disc's
+/// label and creation time (a hash of it; zero on a disc without one, such as an audio CD). `None` when no disc is ready.
+pub fn disc_identity(path: &str) -> Option<(u64, u64)> {
+    use std::hash::{Hash, Hasher};
+    let mut drive = Drive::open(path).ok()?;
+    if drive.media_state().ok()? != MediaState::Ready {
+        return None;
+    }
+    let sectors = drive.sector_count();
+    let mut descriptor = vec![0; mrr_core::SECTOR];
+    let label = match drive.read_sectors(16, &mut descriptor) {
+        Ok(()) => {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            descriptor.hash(&mut hasher);
+            hasher.finish()
+        }
+        Err(_) => 0,
+    };
+    Some((sectors, label))
 }
 
 /// Open or close the tray.

@@ -62,7 +62,13 @@ pub fn dvd(source: &Source, scan: &DvdScan, css: bool) -> Result<Box<dyn SectorR
     if !css || matches!(source, Source::Folder(_)) {
         return dvd_plain(source, scan);
     }
+    // Query exact sector count (SCSI READ CAPACITY or ISO size) before opening libdvdcss
+    // so `CssReader::sector_count()` never falls back to `i32::MAX` or a stale blockdev size.
+    let exact_sectors = sectors(source).ok().map(|s| s.sector_count()).filter(|&n| n > 0);
     let mut reader = mrr_dvd::open_css(&path_of(source))?;
+    if let Some(n) = exact_sectors {
+        reader.set_sector_count(n);
+    }
     reader.configure_from_scan(scan);
     Ok(Box::new(reader))
 }

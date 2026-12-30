@@ -109,8 +109,19 @@ impl std::fmt::Display for Reads4k {
 }
 
 impl DriveReport {
-    /// Goes by the state of LibreDrive, the mode in which a drive hands MakeMKV the data of any disc.
+    /// Goes by the state of LibreDrive and the drive's chipset platform.
+    ///
+    /// Older Blu-ray platforms such as MediaTek MT1939 and MT1909 support LibreDrive for standard
+    /// DVDs and Blu-rays, but their hardware physically cannot read 4K Ultra HD discs.
     pub fn reads_4k(&self) -> Reads4k {
+        let platform = self
+            .details
+            .iter()
+            .find_map(|line| line.strip_prefix("Drive platform:"))
+            .map(str::trim);
+        if platform.is_some_and(|p| p.eq_ignore_ascii_case("MT1939") || p.eq_ignore_ascii_case("MT1909")) {
+            return Reads4k::No;
+        }
         let Some(status) = self.details.iter().find_map(|line| line.strip_prefix("Status:")) else { return Reads4k::Unknown };
         let status = status.to_ascii_lowercase();
         if status.trim() == "enabled" {
@@ -362,18 +373,20 @@ mod tests {
     #[test]
     fn a_drive_is_described_without_its_serial_number() {
         let item = |id: u32, data: &[u8]| [&id.to_be_bytes()[..], &(data.len() as u32).to_be_bytes(), data].concat();
-        let text = |status: &str| format!("LibreDrive Information\nStatus: {status}\nDrive platform: MT1939\n\0");
-        let report = |status: &str| {
-            let list = [item(INQUIRY, b"\x05\x80\x052[\0\0\0HL-DT-STBD-RE  WH14NS40 1.03N0A09A0KSECRET"), item(DRIVE_TEXT, text(status).as_bytes())].concat();
+        let report = |status: &str, platform: &str| {
+            let text = format!("LibreDrive Information\nStatus: {status}\nDrive platform: {platform}\n\0");
+            let list = [item(INQUIRY, b"\x05\x80\x052[\0\0\0HL-DT-STBD-RE  WH14NS40 1.03N0A09A0KSECRET"), item(DRIVE_TEXT, text.as_bytes())].concat();
             let data = [&b"BD-RE HL-DT-ST BD-RE  WH14NS40 1.03 KSECRET\0\0/dev/sr0\0"[..], &list].concat();
             drive_report(&[0, 7, 2, 0, list.len() as u32], &data).unwrap()
         };
-        let drive = report("Enabled");
+        let drive = report("Enabled", "MT1959");
         assert_eq!((drive.device.as_str(), drive.name.as_str()), ("/dev/sr0", "HL-DT-ST BD-RE WH14NS40"));
         assert!(!format!("{drive:?}").contains("SECRET"));
         assert_eq!(drive.reads_4k(), Reads4k::Yes);
-        assert_eq!(report("Possible, not yet enabled").reads_4k(), Reads4k::WithOtherFirmware);
-        assert_eq!(report("Possible, but very unlikely to happen").reads_4k(), Reads4k::No);
+        assert_eq!(report("Enabled", "MT1939").reads_4k(), Reads4k::No);
+        assert_eq!(report("Enabled", "MT1909").reads_4k(), Reads4k::No);
+        assert_eq!(report("Possible, not yet enabled", "MT1959").reads_4k(), Reads4k::WithOtherFirmware);
+        assert_eq!(report("Possible, but very unlikely to happen", "MT1959").reads_4k(), Reads4k::No);
         assert_eq!(DriveReport::default().reads_4k(), Reads4k::Unknown);
         assert_eq!(drive_report(&[1, 0, NO_DRIVE, 0, 0], &[]), None);
     }

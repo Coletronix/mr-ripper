@@ -178,6 +178,14 @@ impl Drop for CssReader {
 }
 
 impl CssReader {
+    /// Override the sector count when the caller already knows the exact disc capacity (e.g. from
+    /// SCSI `READ CAPACITY`), avoiding block-device seek fallbacks that can over- or under-report.
+    pub fn set_sector_count(&mut self, sectors: u64) {
+        if sectors > 0 {
+            self.sectors = sectors;
+        }
+    }
+
     /// Tell the reader where the disc's VOB files are, so that it asks for a key where each begins and leaves
     /// everything else alone.
     pub fn configure_from_scan(&mut self, scan: &DvdScan) {

@@ -93,6 +93,9 @@ fn run_inner(
         let part = work.file("disc.iso");
         let mut source = open::sectors(context.source())?;
         let expected_bytes = source.sector_count().saturating_mul(SECTOR as u64);
+        if expected_bytes == 0 {
+            return Err(Error::other("disc reported 0 readable sectors; cannot create an ISO image"));
+        }
         let mut out = BufWriter::with_capacity(1 << 20, File::create(&part)?);
         let bad = backup::image(&mut *source, &mut out, job, &job.cancel)?;
         out.into_inner().map_err(|e| Error::Io(e.into_error()))?.sync_all()?;
@@ -103,7 +106,7 @@ fn run_inner(
         let final_iso = out_dir.join(&iso_name);
         std::fs::rename(&part, &final_iso)?;
         let bytes = std::fs::metadata(&final_iso)?.len();
-        if expected_bytes > 0 && bytes != expected_bytes {
+        if bytes != expected_bytes {
             return Err(Error::other(format!(
                 "incomplete ISO image: wrote {bytes} bytes, expected {expected_bytes} bytes"
             )));

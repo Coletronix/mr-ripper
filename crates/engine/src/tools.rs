@@ -681,14 +681,20 @@ pub(crate) fn part_path(path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// Atomically promote a completed `.part` file to its final destination, replacing any existing
-/// file on Windows where `rename` does not overwrite.
+/// Atomically promote a completed `.part` file to its final destination, syncing data and
+/// directory entries to disk and replacing any existing file on Windows where `rename` does not overwrite.
 pub(crate) fn promote_part_file(part: &Path, final_path: &Path) -> Result<()> {
+    if let Ok(file) = std::fs::File::open(part) {
+        let _ = file.sync_all();
+    }
     #[cfg(windows)]
     if final_path.exists() {
         let _ = std::fs::remove_file(final_path);
     }
     std::fs::rename(part, final_path)?;
+    if let Some(parent) = final_path.parent() {
+        crate::game::sync_dir(parent);
+    }
     Ok(())
 }
 

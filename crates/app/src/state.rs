@@ -16,6 +16,14 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
+/// What kind of job to build from the current tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RipMode {
+    Default,
+    Backup,
+    Iso,
+}
+
 /// How the search for the film on a disc stands.
 #[derive(Default)]
 pub enum Lookup {
@@ -387,7 +395,7 @@ impl State {
                             self.tabs[index].rip_when_known = true;
                             self.look_up_film(key);
                         } else {
-                            self.rip(index, false);
+                            self.rip(index, RipMode::Default);
                         }
                     }
                 }
@@ -460,7 +468,7 @@ impl State {
                 (state.phase == mrr_engine::job::Phase::Done || failed.is_some(), failed)
             };
             if over && self.finished.insert(job.id) && !self.demo {
-                if job.spec.work == Work::Backup {
+                if matches!(job.spec.work, Work::Backup | Work::Iso { .. }) {
                     self.find_backups();
                 }
                 match failed {
@@ -508,6 +516,12 @@ impl State {
                     let before = self.sectors.insert(tab.key, drive.sectors).unwrap_or(0);
                     let swapped = before != 0 && drive.sectors != 0 && before != drive.sectors;
                     if swapped || matches!(tab.state, TabState::Empty { .. }) {
+                        scan.push(tab.key);
+                    }
+                }
+                TrayState::Incompatible => {
+                    let had_disc = self.sectors.remove(&tab.key).is_some_and(|s| s > 0);
+                    if had_disc || matches!(tab.state, TabState::Empty { .. }) {
                         scan.push(tab.key);
                     }
                 }
@@ -601,7 +615,7 @@ impl State {
         }
         let Some(index) = self.tabs.iter().position(|tab| tab.key == key) else { return };
         if std::mem::take(&mut self.tabs[index].rip_when_known) {
-            self.rip(index, false);
+            self.rip(index, RipMode::Default);
         }
     }
 
@@ -617,7 +631,7 @@ impl State {
         self.film_key = FilmKey::default();
         for tab in &mut self.tabs {
             if let TabState::Ready { selection, .. } = &mut tab.state
-                && selection.film.as_ref().is_none_or(|film| film.plot.is_empty())
+                && selection.film.as_ref().is_none_or(|film| film.backdrop.is_none())
             {
                 selection.lookup = Lookup::Idle;
             }
@@ -648,6 +662,12 @@ impl State {
     pub fn is_backing_up(&self) -> bool {
         let source = self.tab().map(|tab| &tab.source);
         self.queue.jobs().iter().any(|job| Some(&job.spec.source) == source && job.spec.work == Work::Backup && !job.state().phase.is_over())
+    }
+
+    /// Whether the open disc is currently being copied to an ISO image.
+    pub fn is_pulling_iso(&self) -> bool {
+        let source = self.tab().map(|tab| &tab.source);
+        self.queue.jobs().iter().any(|job| Some(&job.spec.source) == source && matches!(job.spec.work, Work::Iso { .. }) && !job.state().phase.is_over())
     }
 
     pub fn is_reading(&self, source: &Source) -> bool {
@@ -709,50 +729,74 @@ impl State {
     }
 
     /// The job the current choices of a tab describe.
-    pub fn job_spec(&self, index: usize, backup: bool) -> Option<JobSpec> {
+    pub fn job_spec(&self, index: usize, mode: RipMode) -> Option<JobSpec> {
         let tab = self.tabs.get(index)?;
         let TabState::Ready { scan, selection } = &tab.state else { return None };
         let disc = &scan.disc;
-        let work = if backup {
-            Work::Backup
-        } else if disc.kind == DiscKind::AudioCd {
-            Work::Audio { tracks: selection.tracks.iter().copied().collect(), album: selection.album.clone(), format: self.settings.audio_format }
-        } else if disc.kind == DiscKind::Game {
-            Work::Game { format: self.settings.game_format, name: selection.name.clone() }
-        } else {
-            let picked: Vec<_> = disc.titles.iter().filter(|t| selection.titles.contains(&t.id)).collect();
-            let stems = names::video_stems(&self.settings, disc, &picked, &selection.name, &selection.year);
-            let titles = picked
-                .iter()
-                .zip(stems)
-                .map(|(title, file_stem)| TitlePick {
-                    id: title.id,
-                    streams: selection.streams.get(&title.id).map(|s| s.iter().copied().collect()).unwrap_or_default(),
-                    file_stem,
-                })
-                .collect();
-            Work::Video { titles, format: self.settings.video_format }
+        let work = match mode {
+            RipMode::Iso => {
+                if disc.kind == DiscKind::AudioCd || matches!(tab.source, Source::Folder(_)) || disc.sectors == 0 {
+                    return None;
+                }
+                let iso_name = if disc.kind == DiscKind::Game {
+                    selection.name.clone()
+                } else {
+                    names::with_year(&selection.name, &selection.year)
+                };
+                Work::Iso { name: iso_name }
+            }
+            RipMode::Backup => Work::Backup,
+            RipMode::Default if disc.kind == DiscKind::AudioCd => {
+                Work::Audio { tracks: selection.tracks.iter().copied().collect(), album: selection.album.clone(), format: self.settings.audio_format }
+            }
+            RipMode::Default if disc.kind == DiscKind::Game => {
+                Work::Game { format: self.settings.game_format, name: selection.name.clone() }
+            }
+            RipMode::Default => {
+                let picked: Vec<_> = disc.titles.iter().filter(|t| selection.titles.contains(&t.id)).collect();
+                let stems = names::video_stems(&self.settings, disc, &picked, &selection.name, &selection.year);
+                let titles = picked
+                    .iter()
+                    .zip(stems)
+                    .map(|(title, file_stem)| TitlePick {
+                        id: title.id,
+                        streams: selection.streams.get(&title.id).map(|s| s.iter().copied().collect()).unwrap_or_default(),
+                        file_stem,
+                    })
+                    .collect();
+                Work::Video { titles, format: self.settings.video_format }
+            }
         };
         let empty = match &work {
             Work::Video { titles, .. } => titles.is_empty(),
             Work::Audio { tracks, .. } => tracks.is_empty(),
-            Work::Game { .. } | Work::Backup => false,
+            Work::Game { .. } | Work::Iso { .. } | Work::Backup => false,
         };
         let mut disc = disc.clone();
-        let out_dir = if backup { &self.settings.backup_dir } else { self.output_dir(disc.kind) }.to_owned();
+        let out_dir = if matches!(mode, RipMode::Backup | RipMode::Iso) {
+            &self.settings.backup_dir
+        } else {
+            self.output_dir(disc.kind)
+        }
+        .to_owned();
         if !matches!(disc.kind, DiscKind::AudioCd | DiscKind::Game) && !selection.name.trim().is_empty() {
             disc.name = names::with_year(&selection.name, &selection.year);
         }
-        let film = selection.film.clone().filter(|_| !backup && disc.kind.is_video() && self.settings.film_database().is_some());
+        let film = selection.film.clone().filter(|_| mode == RipMode::Default && disc.kind.is_video() && self.settings.film_database().is_some());
         (!empty).then(|| JobSpec { source: tab.source.clone(), disc, work, out_dir, film })
     }
 
-    pub fn rip(&mut self, index: usize, backup: bool) {
-        match self.job_spec(index, backup) {
+    pub fn rip(&mut self, index: usize, mode: RipMode) {
+        match self.job_spec(index, mode) {
             Some(spec) => {
                 let title = spec.title();
                 self.queue.submit(spec, self.settings.clone(), self.tools.clone());
-                self.toast(LogLevel::Info, if backup { format!("Backing up {title}") } else { format!("Ripping {title}") });
+                let msg = match mode {
+                    RipMode::Iso => format!("Pulling ISO for {title}"),
+                    RipMode::Backup => format!("Backing up {title}"),
+                    RipMode::Default => format!("Ripping {title}"),
+                };
+                self.toast(LogLevel::Info, msg);
             }
             None => self.toast(LogLevel::Warning, "Nothing is selected"),
         }

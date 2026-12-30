@@ -75,8 +75,22 @@ pub fn look(path: &Path) -> Option<Backup> {
         if !image {
             return None;
         }
-        let mut fs = mrr_discfs::open(Box::new(FileSectorReader::open(path).ok()?)).ok()?;
-        (path.file_stem()?, kind(&mut fs).unwrap_or(DiscKind::Data), meta.len())
+        let disc_kind = if let Ok(mut fs) = mrr_discfs::open(Box::new(FileSectorReader::open(path).ok()?)) {
+            kind(&mut fs).unwrap_or(DiscKind::Data)
+        } else {
+            // No filesystem this can read: a Nintendo disc, or a raw copy of some other disc, which is still a copy.
+            use std::io::Read;
+            let mut header = [0u8; 0x60];
+            let nintendo = std::fs::File::open(path).ok()?.read_exact(&mut header).is_ok() && crate::game::detect_nintendo(&header).is_some();
+            // Whole 2048-byte sectors, and more than the 16 an image starts with: a stray file named .iso is no copy.
+            let whole_disc = meta.len() > 16 * mrr_core::SECTOR as u64 && meta.len() % mrr_core::SECTOR as u64 == 0;
+            match (nintendo, whole_disc) {
+                (true, _) => DiscKind::Game,
+                (false, true) => DiscKind::Data,
+                (false, false) => return None,
+            }
+        };
+        (path.file_stem()?, disc_kind, meta.len())
     };
     let (name, year) = title(&stem.to_string_lossy());
     Some(Backup { path: path.to_owned(), name, year, kind, bytes, made: meta.modified().ok() })
@@ -120,10 +134,16 @@ mod tests {
         write("A Film (1999)/VIDEO_TS/VIDEO_TS.IFO", b"DVDVIDEO-VMG");
         write(".mr-ripper-1-1/VIDEO_TS/VIDEO_TS.IFO", b"DVDVIDEO-VMG");
         write("not a disc.iso", b"nothing");
+        write("Raw Disc.iso", &vec![0; 32 * mrr_core::SECTOR]);
         write("notes.txt", b"text");
         let found = find(&dir).unwrap();
         let short: Vec<_> = found.iter().map(|b| (b.name.as_str(), b.year.as_str(), b.kind)).collect();
-        assert_eq!(short, [("A Film", "1999", DiscKind::Dvd), ("Four K", "", DiscKind::UltraHd), ("One", "", DiscKind::BluRay)].map(|x| x), "{found:?}");
+        assert_eq!(short, [
+                ("A Film", "1999", DiscKind::Dvd),
+                ("Four K", "", DiscKind::UltraHd),
+                ("One", "", DiscKind::BluRay),
+                ("Raw Disc", "", DiscKind::Data),
+            ].map(|x| x), "{found:?}");
         assert_eq!(found[2].bytes, 500);
         assert_eq!(find(&dir.join("DISC_ONE")).unwrap().len(), 1, "a folder that is a copy itself");
         assert!(find(&dir.join("missing")).is_err());

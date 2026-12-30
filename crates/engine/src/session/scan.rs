@@ -64,6 +64,13 @@ pub fn scan(source: &Source, settings: &Settings, tools: &Tools, sink: &dyn Even
         let mut drive = Drive::open(path)?;
         return audio_cd(&mut drive, toc, settings, sink, cancel);
     }
+    if let Err(Error::Malformed(ref reason)) = opened
+        && let Source::Drive(path) = source
+        && sectors > 0
+        && let Some(raw_scan) = raw_drive_fallback(path, sectors, reason, sink)?
+    {
+        return Ok(raw_scan);
+    }
     let mut fs = opened.map_err(|error| match (source, error) {
         (Source::Iso(path), Error::Malformed(reason)) => {
             sink.info(&reason);
@@ -147,6 +154,43 @@ fn folder_bytes(path: &std::path::Path) -> u64 {
         .sum()
 }
 
+/// A disc in a drive that has readable 2048-byte sectors but no UDF/ISO 9660 filesystem
+/// (for example a Nintendo GameCube/Wii disc in a compatible drive, an HFS/Mac disc, or a raw
+/// console/data image). Verifies sector 0 is actually readable before allowing raw ISO imaging.
+fn raw_drive_fallback(path: &str, sectors: u64, reason: &str, sink: &dyn EventSink) -> Result<Option<Scan>> {
+    let mut drive = Drive::open(path)?;
+    let mut sector0 = [0u8; SECTOR];
+    match drive.read_sectors(0, &mut sector0) {
+        Ok(()) => {}
+        Err(err @ (Error::NoDisc | Error::Protected { .. })) => return Err(err),
+        Err(_) => return Ok(None),
+    }
+    if let Some(detected) = crate::game::detect_nintendo(&sector0) {
+        let disc = Disc {
+            kind: DiscKind::Game,
+            label: detected.info.volume_label.clone(),
+            name: detected.title,
+            sectors,
+            bytes: sectors * SECTOR as u64,
+            game: Some(detected.info),
+            engine: "native".into(),
+            protection: Protection { readable: true, ..Default::default() },
+            ..Default::default()
+        };
+        return Ok(Some(Scan { disc, ..Default::default() }));
+    }
+    sink.info(&format!("No UDF or ISO 9660 filesystem was found ({reason}); the raw disc sectors can still be copied to an ISO image"));
+    let disc = Disc {
+        kind: DiscKind::Unknown,
+        sectors,
+        bytes: sectors * SECTOR as u64,
+        engine: "native".into(),
+        protection: Protection { readable: true, ..Default::default() },
+        ..Default::default()
+    };
+    Ok(Some(Scan { disc, ..Default::default() }))
+}
+
 /// A disc that was just put in needs some seconds to spin up.
 fn wait_until_ready(drive: &mut Drive, cancel: &CancelToken) -> Result<()> {
     for _ in 0..60 {
@@ -155,9 +199,21 @@ fn wait_until_ready(drive: &mut Drive, cancel: &CancelToken) -> Result<()> {
             MediaState::Ready => return Ok(()),
             MediaState::Loading => std::thread::sleep(Duration::from_millis(500)),
             MediaState::NoDisc | MediaState::TrayOpen => return Err(Error::NoDisc),
+            MediaState::Incompatible => return Err(incompatible_disc_error(drive)),
         }
     }
     Err(Error::other("the drive did not get ready; the disc may be dirty or upside down"))
+}
+
+fn incompatible_disc_error(drive: &Drive) -> Error {
+    let info = drive.info();
+    let model = info.display_name();
+    let fw = if info.firmware.is_empty() { String::new() } else { format!(", fw {}", info.firmware) };
+    Error::other(format!(
+        "this drive ({model}{fw}) cannot read the disc in the tray (incompatible or unrecognized medium). \
+         This happens with 4K UHD Blu-rays on non-UHD drives, Nintendo GameCube/Wii/Wii U discs, HD DVDs, \
+         or an upside-down or damaged disc"
+    ))
 }
 
 /// Leaves out titles too short to matter, unless that leaves nothing, and says which one is the film.

@@ -208,6 +208,17 @@ impl<T: ScsiTransport> ScsiDrive<T> {
         parse_inquiry(&buf[..n.max(36).min(buf.len())])
     }
 
+    /// Explicitly query `REQUEST SENSE` (0x03). Useful when a SATA/ATAPI bridge swallows
+    /// `CHECK CONDITION` autosense and reports `STATUS_GOOD` with empty data.
+    pub fn request_sense(&mut self) -> Result<Option<SenseData>> {
+        let mut buf = [0u8; 32];
+        let cdb = cdb::request_sense(buf.len() as u8);
+        match self.exec_raw(&cdb, DataDirection::FromDevice, &mut buf, DEFAULT_TIMEOUT)? {
+            ExecResult::Ok(n) if n >= 3 => Ok(SenseData::parse(&buf[..n.min(buf.len())])),
+            _ => Ok(None),
+        }
+    }
+
     pub fn get_configuration(&mut self, rt: u8, starting_feature: u16) -> Result<ConfigurationInfo> {
         // First read the 8-byte header to find the full descriptor length.
         let mut hdr = [0u8; 8];
@@ -265,6 +276,31 @@ impl<T: ScsiTransport> ScsiDrive<T> {
                 if self.sector_count == 0 {
                     let _ = self.refresh_capacity();
                 }
+                if self.sector_count == 0 {
+                    // Some SATA/ATAPI controllers (e.g. ASMedia ASM1061) return STATUS_GOOD with
+                    // zeroed data and empty autosense when a drive rejects an incompatible disc.
+                    // Check REQUEST SENSE immediately before GET CONFIGURATION clears the drive's
+                    // sense buffer.
+                    if let Ok(Some(sense)) = self.request_sense() {
+                        if sense.is_tray_open() {
+                            return Ok(MediaState::TrayOpen);
+                        }
+                        if sense.is_no_medium() {
+                            return Ok(MediaState::NoDisc);
+                        }
+                        if sense.is_incompatible_medium() {
+                            return Ok(MediaState::Incompatible);
+                        }
+                        if sense.is_becoming_ready() {
+                            return Ok(MediaState::Loading);
+                        }
+                    }
+                    // Audio CDs can report 0 sectors on READ CAPACITY while having a CD profile,
+                    // whereas an unrecognized disc reports MediaProfile::None with 0 sectors.
+                    if self.profile().ok() == Some(MediaProfile::None) {
+                        return Ok(MediaState::Incompatible);
+                    }
+                }
                 Ok(MediaState::Ready)
             }
             ExecResult::CheckCondition(Some(sense)) => {
@@ -274,6 +310,9 @@ impl<T: ScsiTransport> ScsiDrive<T> {
                 } else if sense.is_no_medium() {
                     self.sector_count = 0;
                     Ok(MediaState::NoDisc)
+                } else if sense.is_incompatible_medium() {
+                    self.sector_count = 0;
+                    Ok(MediaState::Incompatible)
                 } else if sense.is_becoming_ready() || sense.sense_key == sense::SK_NOT_READY {
                     self.sector_count = 0;
                     Ok(MediaState::Loading)

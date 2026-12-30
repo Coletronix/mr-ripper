@@ -21,6 +21,7 @@ mrrip - rip DVDs, Blu-rays, 4K discs, audio CDs and ROM game discs
   mrrip drives                 list the drives
   mrrip scan [SOURCE]          show what is on a disc (--json for programs)
   mrrip rip [SOURCE]           rip the film, every episode, the album, or the game
+  mrrip iso [SOURCE]           copy the entire disc to a verified .iso image
   mrrip backup [SOURCE]        copy the whole disc, to rip from later
   mrrip backups                list those copies; rip one with: mrrip rip PATH
   mrrip eject [DRIVE]          open the tray
@@ -37,8 +38,8 @@ SOURCE is a drive, a disc image or a folder; the first drive when left out.
       --name TEXT              the film's, show's, or game's name for file names
       --year YEAR
       --jellyfin               name films the way Jellyfin likes: Film (2018) - DVD.mkv
-                               with a note of which film it is, from which Jellyfin gets the rest;
-                               pictures too if TMDB_KEY or the settings hold a TMDB key
+                               (movie.nfo and poster are fetched automatically without a login;
+                               set TMDB_KEY or a key in settings to also save TMDB backdrops/logos)
       --tmdb NUMBER            which film it is, by its number at themoviedb.org
       --engine NAME            auto native makemkv
       --offline                do not look anything up online
@@ -247,7 +248,8 @@ fn job(args: &Args, settings: &mut Settings, scan: &Scan, source: Source) -> Res
     let (name, year) = named.unwrap_or_else(|| (args.name.clone().unwrap_or_else(|| disc.name.clone()), args.year.clone()));
     let audio = disc.kind == DiscKind::AudioCd;
     let backup = args.words[0] == "backup";
-    let usual = if backup {
+    let iso = args.words[0] == "iso";
+    let usual = if backup || iso {
         &settings.backup_dir
     } else if audio {
         &settings.music_dir
@@ -258,7 +260,9 @@ fn job(args: &Args, settings: &mut Settings, scan: &Scan, source: Source) -> Res
     };
     let out_dir = args.out.clone().unwrap_or_else(|| usual.clone());
     let unknown = |name: &str| format!("{name} is not a format for this disc");
-    let work = if backup {
+    let work = if iso {
+        Work::Iso { name: names::with_year(&name, &year) }
+    } else if backup {
         Work::Backup
     } else if game {
         if let Some(name) = &args.format {
@@ -429,7 +433,7 @@ fn run() -> Result<(), String> {
             let Source::Drive(path) = source(args.words.get(1))? else { return Err("only a drive can be ejected".into()) };
             watch::set_tray(&path, true).map_err(|e| e.to_string())?;
         }
-        Some("scan" | "rip" | "backup") => {
+        Some("scan" | "rip" | "backup" | "iso") => {
             let source = source(args.words.get(1))?;
             let tools = Tools::detect(&settings.tool_paths);
             let cancel = CancelToken::new();

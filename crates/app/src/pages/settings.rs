@@ -58,7 +58,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 fn general(app: &mut App, ui: &mut Ui) {
     section(ui, "When a disc goes in");
     switch(ui, &mut app.state.settings.auto_rip, "Rip it right away", "Starts with the suggested titles as soon as the disc has been read. Good for a stack of discs.");
-    switch(ui, &mut app.state.settings.eject_when_done, "Open the tray when it has been read", "Writing the files can go on after that");
+    switch(ui, &mut app.state.settings.eject_when_done, "Open the tray when finished", "Ejects the disc once all output files are written and saved");
     appearance(app, ui);
 }
 
@@ -181,6 +181,7 @@ fn names(app: &mut App, ui: &mut Ui) {
             dim(ui, "These are your own names, as written below.");
         }
     }
+    // Only Jellyfin naming looks films up: other layouts send nothing online.
     if names == Some(Names::Jellyfin) {
         super::film::lookup(app, ui);
     }

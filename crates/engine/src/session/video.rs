@@ -131,6 +131,7 @@ pub fn run(context: &Context<'_>, picks: &[TitlePick], format: VideoFormat) -> R
     context.need_space(bytes + largest)?;
     let work = WorkDir::new(&job.spec.out_dir, job.id)?;
     let reading = AtomicBool::new(true);
+    let mut read_disc = None;
 
     let failures = std::thread::scope(|scope| -> Result<Vec<String>> {
         let (sender, receiver) = mpsc::channel::<Raw<'_>>();
@@ -164,7 +165,7 @@ pub fn run(context: &Context<'_>, picks: &[TitlePick], format: VideoFormat) -> R
         } else {
             job.begin_step(write_weight);
             reading.store(false, Ordering::Relaxed);
-            context.release(slot);
+            read_disc = context.release_reader(slot);
         }
         let written = writer.join().unwrap_or_else(|_| Err(Error::other("writing stopped unexpectedly")));
         let mut failures = read?;
@@ -172,6 +173,9 @@ pub fn run(context: &Context<'_>, picks: &[TitlePick], format: VideoFormat) -> R
         Ok(failures)
     })?;
     describe(context, &titles)?;
+    if failures.is_empty() {
+        context.eject_if_wanted(read_disc);
+    }
     match failures.len() {
         0 => Ok(()),
         _ if titles.len() == 1 => Err(Error::other(failures.into_iter().next().unwrap_or_default())),
@@ -179,16 +183,43 @@ pub fn run(context: &Context<'_>, picks: &[TitlePick], format: VideoFormat) -> R
     }
 }
 
-/// Adds what Jellyfin shows about the film. The rip is done and good without it, so trouble is only told.
+/// Adds what Jellyfin, Kodi, and Emby show about the film (`movie.nfo` + poster/artwork).
+/// Runs without any login or API key for the film the rip was matched to, when films are looked up.
+/// The rip is already done and valid without it, so lookup errors only emit a warning.
 fn describe(context: &Context<'_>, titles: &[(&TitlePick, &Title)]) -> Result<()> {
     let job = context.job;
-    let (Some(film), Some(database)) = (&job.spec.film, context.settings.film_database()) else { return Ok(()) };
+    let Some(database) = context.settings.film_database() else { return Ok(()) };
     let film_only = titles.len() == 1;
+    let main_count = titles.iter().filter(|(_, title)| title.main).count();
+    // Multi-episode TV discs have several main titles; leave single-film metadata for movies.
+    if !film_only && main_count != 1 {
+        return Ok(());
+    }
     let Some((pick, _)) = titles.iter().find(|(_, title)| title.main || film_only) else { return Ok(()) };
     let file = job.spec.out_dir.join(&pick.file_stem);
     let Some(folder) = file.parent().filter(|folder| folder.is_dir()) else { return Ok(()) };
-    job.send(Event::Step { name: if database.tmdb().is_some() { "Getting the film's details and pictures" } else { "Noting which film it is" }.into() });
-    match crate::library::describe(database.tmdb(), film, folder, &job.cancel) {
+    // A folder of the film's own ("Film (2001)/Film (2001) - DVD.mkv") takes movie.nfo and folder.jpg. Any folder
+    // others may share, such as the library's top or "Films/", gets names of the file's own instead, so that the next
+    // film there does not show this one's details and poster.
+    let file_name = file.file_name().map(|n| n.to_string_lossy().into_owned());
+    let own_folder = folder != job.spec.out_dir
+        && matches!((folder.file_name(), &file_name), (Some(dir), Some(name)) if name.starts_with(&*dir.to_string_lossy()));
+    let flat_stem = file_name.filter(|_| !own_folder);
+
+    let film = match &job.spec.film {
+        Some(film) if film.has_details() || film.poster.is_some() => (**film).clone(),
+        Some(film) if film.tmdb > 0 => {
+            job.send(Event::Step { name: "Getting the film's details and poster".into() });
+            database.film(film.tmdb).unwrap_or_else(|_| (**film).clone())
+        }
+        Some(film) => (**film).clone(),
+        // Nobody said which film this is: the app and the command line look it up before the rip and leave it out
+        // when in doubt or when the disc holds episodes. Guessing from the disc's name here would label those anyway.
+        None => return Ok(()),
+    };
+
+    job.send(Event::Step { name: "Saving the film's details and poster".into() });
+    match crate::library::describe_named(&database, &film, folder, flat_stem.as_deref(), &job.cancel) {
         Ok((written, trouble)) => {
             for path in written {
                 let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());

@@ -42,6 +42,16 @@ impl Slots {
             free = self.changed.wait_timeout(free, Duration::from_millis(200)).unwrap_or_else(|p| p.into_inner()).0;
         }
     }
+    /// Acquire a slot immediately if one is free and no one else is waiting.
+    pub fn try_acquire(&self) -> Option<SlotGuard<'_>> {
+        let mut free = lock(&self.free);
+        if *free > 0 && self.waiting.load(Ordering::SeqCst) == 0 {
+            *free -= 1;
+            Some(SlotGuard(self))
+        } else {
+            None
+        }
+    }
     /// Whether someone is in line for a slot.
     pub fn is_wanted(&self) -> bool {
         self.waiting.load(Ordering::SeqCst) > 0
