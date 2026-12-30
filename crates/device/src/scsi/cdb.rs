@@ -46,6 +46,11 @@ pub fn test_unit_ready() -> [u8; 6] {
     [0x00, 0, 0, 0, 0, 0]
 }
 
+/// `REQUEST SENSE` (0x03).
+pub fn request_sense(alloc_len: u8) -> [u8; 6] {
+    [0x03, 0, 0, 0, alloc_len, 0]
+}
+
 /// `INQUIRY` (0x12).
 pub fn inquiry(alloc_len: u16) -> [u8; 6] {
     let [hi, lo] = alloc_len.to_be_bytes();

@@ -1,14 +1,15 @@
 //! Everything the user can do from more than one place: one name, icon, shortcut and rule per action, used by
 //! buttons, menus and keys alike.
 use crate::app::{App, Place};
-use crate::state::{Selection, TabState};
+use crate::state::{RipMode, Selection, TabState};
 use crate::{icons, kit};
 use eframe::egui::{Context, Key, KeyboardShortcut, Modifiers, Ui};
-use mrr_core::DiscKind;
+use mrr_core::{DiscKind, Source};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Rip,
+    PullIso,
     Backup,
     Rescan,
     Tray,
@@ -24,14 +25,15 @@ pub enum Command {
 }
 
 impl Command {
-    const ALL: [Self; 13] = [
-        Self::Rip, Self::Backup, Self::Rescan, Self::Tray, Self::OpenImage, Self::OpenFolder, Self::PickBest, Self::PickAll, Self::PickNone,
+    const ALL: [Self; 14] = [
+        Self::Rip, Self::PullIso, Self::Backup, Self::Rescan, Self::Tray, Self::OpenImage, Self::OpenFolder, Self::PickBest, Self::PickAll, Self::PickNone,
         Self::ShowLog, Self::Rips, Self::Backups, Self::Settings,
     ];
 
     pub fn icon(self) -> &'static str {
         match self {
             Self::Rip => icons::DOWNLOAD,
+            Self::PullIso => icons::DISC,
             Self::Backup => icons::ARCHIVE,
             Self::Rescan => icons::REFRESH,
             Self::Tray => icons::EJECT,
@@ -50,6 +52,7 @@ impl Command {
     pub fn label(self, app: &App) -> &'static str {
         match self {
             Self::Rip => "Rip",
+            Self::PullIso => "Pull disc ISO",
             Self::Backup => "Back up the whole disc",
             Self::Rescan => "Read the disc again",
             Self::Tray if app.state.tab().is_some_and(|tab| matches!(tab.state, TabState::Empty { tray_open: true })) => "Close the tray",
@@ -70,6 +73,7 @@ impl Command {
         let key = |key| Some(KeyboardShortcut::new(Modifiers::COMMAND, key));
         match self {
             Self::Rip => key(Key::Enter),
+            Self::PullIso => key(Key::I),
             Self::Rescan => key(Key::R),
             Self::Tray => key(Key::E),
             Self::OpenImage => key(Key::O),
@@ -87,7 +91,15 @@ impl Command {
         let ready = on_disc && tab.is_some_and(|t| matches!(t.state, TabState::Ready { .. }));
         let busy = tab.is_some_and(|t| app.state.is_reading(&t.source));
         match self {
-            Self::Rip => ready && tab.is_some_and(|t| t.disc().is_some_and(|d| d.protection.readable)) && app.state.job_spec(app.state.active, false).is_some(),
+            Self::Rip => ready && tab.is_some_and(|t| t.disc().is_some_and(|d| d.protection.readable)) && app.state.job_spec(app.state.active, RipMode::Default).is_some(),
+            Self::PullIso => {
+                ready
+                    && tab.is_some_and(|t| {
+                        t.disc().is_some_and(|d| d.kind != DiscKind::AudioCd && d.sectors > 0)
+                            && !matches!(t.source, Source::Folder(_))
+                    })
+                    && !app.state.is_pulling_iso()
+            }
             Self::Backup => ready && tab.is_some_and(|t| t.disc().is_some_and(|d| d.kind != DiscKind::AudioCd && d.protection.readable) && t.is_drive()) && !app.state.is_backing_up(),
             Self::Rescan => on_disc && !busy && tab.is_some_and(|t| !matches!(t.state, TabState::Empty { .. })),
             Self::Tray => on_disc && !busy && tab.is_some_and(|t| t.is_drive()),
@@ -100,7 +112,9 @@ impl Command {
     pub fn run(self, app: &mut App) {
         let index = app.state.active;
         match self {
-            Self::Rip | Self::Backup => app.state.rip(index, self == Self::Backup),
+            Self::Rip => app.state.rip(index, RipMode::Default),
+            Self::PullIso => app.state.rip(index, RipMode::Iso),
+            Self::Backup => app.state.rip(index, RipMode::Backup),
             Self::Rescan => {
                 if let Some(key) = app.state.tab().map(|tab| tab.key) {
                     app.state.scan(key);

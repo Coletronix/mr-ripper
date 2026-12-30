@@ -75,8 +75,16 @@ pub fn look(path: &Path) -> Option<Backup> {
         if !image {
             return None;
         }
-        let mut fs = mrr_discfs::open(Box::new(FileSectorReader::open(path).ok()?)).ok()?;
-        (path.file_stem()?, kind(&mut fs).unwrap_or(DiscKind::Data), meta.len())
+        let disc_kind = if let Ok(mut fs) = mrr_discfs::open(Box::new(FileSectorReader::open(path).ok()?)) {
+            kind(&mut fs).unwrap_or(DiscKind::Data)
+        } else {
+            use std::io::Read;
+            let mut header = [0u8; 0x60];
+            std::fs::File::open(path).ok()?.read_exact(&mut header).ok()?;
+            crate::game::detect_nintendo(&header)?;
+            DiscKind::Game
+        };
+        (path.file_stem()?, disc_kind, meta.len())
     };
     let (name, year) = title(&stem.to_string_lossy());
     Some(Backup { path: path.to_owned(), name, year, kind, bytes, made: meta.modified().ok() })

@@ -34,6 +34,7 @@ pub fn run(job: &Job, settings: &Settings, tools: &Tools, resources: &Resources)
         Work::Video { titles, format } => video::run(&context, titles, *format),
         Work::Audio { tracks, album, format } => audio::run(&context, tracks, album, *format),
         Work::Game { format, name } => game::run(&context, *format, name),
+        Work::Iso { name } => backup::run_iso(&context, name),
         Work::Backup => backup::run(&context),
     }
 }

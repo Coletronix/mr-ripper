@@ -72,7 +72,7 @@ fn entry(app: &mut App, ui: &mut Ui, job: &Job) {
                     if kit::icon_button(ui, icons::X, "Take off the list").clicked() {
                         app.state.queue.remove(job.id);
                     }
-                    if phase == Phase::Done && job.spec.work == Work::Backup
+                    if phase == Phase::Done && matches!(job.spec.work, Work::Backup | Work::Iso { .. })
                         && let Some((path, _)) = files.first()
                         && kit::button(ui, icons::DOWNLOAD, "Rip from this").clicked()
                         && let Some(backup) = mrr_engine::backups::look(path)

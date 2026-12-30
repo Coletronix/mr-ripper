@@ -74,7 +74,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     DiscKind::AudioCd => tracks::show(app, ui),
                     DiscKind::Game => game::show(app, ui),
                     DiscKind::Data | DiscKind::Unknown => {
-                        notice(ui, icons::INFO, t().accent_ink, "There is no film, music or game on this disc. You can still back up the whole disc to an ISO file.");
+                        notice(ui, icons::INFO, t().accent_ink, "There is no film, music or game on this disc. You can pull the entire disc into a verified ISO image file.");
                     }
                     _ => titles::show(app, ui),
                 }
@@ -136,7 +136,7 @@ fn header(app: &mut App, ui: &mut Ui) {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let more = kit::icon_button(ui, icons::MORE, "More");
                     egui::Popup::menu(&more).show(|ui| {
-                        for command in [Command::Backup, Command::Rescan, Command::ShowLog] {
+                        for command in [Command::PullIso, Command::Backup, Command::Rescan, Command::ShowLog] {
                             commands::menu_item(app, ui, command);
                         }
                     });

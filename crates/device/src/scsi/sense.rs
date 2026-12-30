@@ -148,6 +148,12 @@ impl SenseData {
         self.sense_key == SK_NOT_READY && self.asc == 0x3A && self.ascq == 0x02
     }
 
+    /// Drive reports incompatible or unrecognized media (ASC `0x30`: e.g. 30/00 incompatible medium
+    /// installed, 30/01 unknown format, 30/02 incompatible format).
+    pub fn is_incompatible_medium(&self) -> bool {
+        self.sense_key == SK_NOT_READY && self.asc == 0x30
+    }
+
     pub fn is_copy_protection_error(&self) -> bool {
         self.sense_key == SK_ILLEGAL_REQUEST && self.asc == 0x6F
     }

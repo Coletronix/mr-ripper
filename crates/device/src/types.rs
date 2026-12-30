@@ -43,6 +43,8 @@ pub enum MediaState {
     NoDisc,
     TrayOpen,
     Loading,
+    /// A disc is present in the closed tray, but the drive firmware rejected it as incompatible or unrecognized.
+    Incompatible,
 }
 
 impl fmt::Display for MediaState {
@@ -52,6 +54,7 @@ impl fmt::Display for MediaState {
             Self::NoDisc => f.write_str("No disc"),
             Self::TrayOpen => f.write_str("Tray open"),
             Self::Loading => f.write_str("Loading"),
+            Self::Incompatible => f.write_str("Incompatible disc"),
         }
     }
 }

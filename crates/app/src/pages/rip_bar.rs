@@ -2,7 +2,7 @@
 use crate::app::App;
 use crate::commands::Command;
 use crate::kit::{bytes, choice, elide, primary_button};
-use crate::state::TabState;
+use crate::state::{RipMode, TabState};
 use crate::theme::{self, t};
 use crate::{icons, kit};
 use eframe::egui::{self, Align, Layout, Rect, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2};
@@ -24,7 +24,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
     let count = if cd { selection.tracks.len() } else { selection.titles.len() };
     let readable = scan.disc.protection.readable;
     let size = if data { scan.disc.bytes } else { app.state.estimate(index) };
-    let spec = app.state.job_spec(index, data);
+    let spec = app.state.job_spec(index, if data { RipMode::Iso } else { RipMode::Default });
 
     let mut row = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(vec2(26.0, 14.0))).layout(Layout::left_to_right(Align::Min)).id_salt("rip bar"));
     let ui = &mut row;
@@ -83,6 +83,21 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
                 let folder = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(folder);
                 Some(format!("{folder}/  (ISO + Play.bat + play.sh)"))
             }
+            Work::Iso { name } => {
+                let raw = if !name.trim().is_empty() {
+                    name.trim()
+                } else if !spec.disc.name.trim().is_empty() {
+                    spec.disc.name.trim()
+                } else if !spec.disc.label.trim().is_empty() {
+                    spec.disc.label.trim()
+                } else {
+                    "Disc"
+                };
+                let safe = mrr_engine::naming::sanitize_component(raw);
+                let path = mrr_engine::naming::unique_path(&spec.out_dir.join(format!("{safe}.iso")));
+                let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| format!("{safe}.iso"));
+                Some(file)
+            }
             _ => None,
         });
         if let Some(file) = file {
@@ -96,7 +111,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
         }
     });
     let label = match (cd, game, count) {
-        _ if data => "Back up disc".to_owned(),
+        _ if data => "Pull disc ISO".to_owned(),
         (_, true, _) => "Rip the game".to_owned(),
         (_, _, 0) => "Nothing ticked".to_owned(),
         (true, _, n) => format!("Rip {n} track{}", if n == 1 { "" } else { "s" }),
@@ -107,22 +122,28 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
     let running = spec.as_ref().is_some_and(|spec| {
         app.state.queue.jobs().iter().any(|job| job.spec.source == spec.source && job.spec.work == spec.work && job.spec.out_dir == spec.out_dir && !job.state().phase.is_over())
     });
-    let label = if running { if data { "Being backed up" } else { "Being ripped" }.to_owned() } else { label };
+    let label = if running { if data { "Pulling ISO" } else { "Being ripped" }.to_owned() } else { label };
     let ready = spec.is_some() && readable && !running;
-    // Under the main button: the other thing to do with a film or game disc. A game disc keeps
-    // it because detection can mistake a software disc for a game.
+    // Under the main button: pull a raw ISO or back up the whole disc.
     let other = !cd && !data && app.state.tab().is_some_and(|tab| tab.is_drive());
     let top = rect.top() + if other { 16.0 } else { 28.0 };
     let place = Rect::from_min_size(pos2(rect.right() - 26.0 - button_width, top), vec2(button_width, 44.0));
     if ui.put(place, |ui: &mut Ui| primary_button(ui, icons::DOWNLOAD, &label, place.size(), ready)).clicked() {
-        if data { Command::Backup.run(app) } else { Command::Rip.run(app) }
+        if data { Command::PullIso.run(app) } else { Command::Rip.run(app) }
     }
     if other {
-        let label = if app.state.is_backing_up() { "Being backed up" } else { "Back up disc" };
+        let iso_label = if app.state.is_pulling_iso() { "Pulling ISO" } else { "Pull ISO" };
+        let backup_label = if app.state.is_backing_up() { "Backing up" } else { "Back up" };
         let spot = Rect::from_min_size(pos2(place.left(), place.bottom() + 4.0), vec2(button_width, 26.0));
-        let mut under = ui.new_child(UiBuilder::new().max_rect(spot).layout(Layout::centered_and_justified(egui::Direction::LeftToRight)).id_salt("back up"));
-        let link = under.add_enabled_ui(Command::Backup.enabled(app), |ui| kit::link(ui, label)).inner;
-        if link.on_hover_text("Copies the whole disc to your computer. Rip from the copy later, without the disc.").clicked() {
+        let mut under = ui.new_child(UiBuilder::new().max_rect(spot).layout(Layout::left_to_right(Align::Center)).id_salt("back up"));
+        under.spacing_mut().item_spacing.x = 8.0;
+        let iso_link = under.add_enabled_ui(Command::PullIso.enabled(app), |ui| kit::link(ui, iso_label)).inner;
+        if iso_link.on_hover_text("Copies every sector of the disc into a verified .iso image file.").clicked() {
+            Command::PullIso.run(app);
+        }
+        under.label(egui::RichText::new("·").color(tokens.dim));
+        let backup_link = under.add_enabled_ui(Command::Backup.enabled(app), |ui| kit::link(ui, backup_label)).inner;
+        if backup_link.on_hover_text("Copies the whole disc to your computer. Rip from the copy later, without the disc.").clicked() {
             Command::Backup.run(app);
         }
     }

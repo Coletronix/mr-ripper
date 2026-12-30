@@ -15,6 +15,9 @@ const MAX_BAD: u64 = 20_000;
 /// Copies every sector, zeroing the ones that cannot be read. Returns how many those were.
 pub(super) fn image(reader: &mut dyn SectorReader, out: &mut dyn Write, sink: &dyn EventSink, cancel: &CancelToken) -> Result<u64> {
     let total = reader.sector_count();
+    if total == 0 {
+        return Err(Error::other("disc reported 0 readable sectors; cannot create an ISO image"));
+    }
     let mut buffer = vec![0; CHUNK as usize * SECTOR];
     let mut meter = Meter::new();
     let mut bad = 0;
@@ -23,17 +26,31 @@ pub(super) fn image(reader: &mut dyn SectorReader, out: &mut dyn Write, sink: &d
         cancel.check()?;
         let count = CHUNK.min(total - lba);
         let chunk = &mut buffer[..count as usize * SECTOR];
-        if reader.read_sectors(lba, chunk).is_err() {
-            for (index, sector) in chunk.as_chunks_mut::<SECTOR>().0.iter_mut().enumerate() {
-                cancel.check()?;
-                let at = lba + index as u64;
-                let recovered = (0..3).any(|_| reader.read_sectors(at, sector).is_ok());
-                sink.send(Event::SectorIssue { lba: at, count: 1, recovered });
-                if !recovered {
-                    sector.fill(0);
-                    bad += 1;
-                    if bad > MAX_BAD {
-                        return Err(Error::BadSector { lba: at, reason: "too much of the disc cannot be read; clean it and try again".into() });
+        match reader.read_sectors(lba, chunk) {
+            Ok(()) => {}
+            Err(err @ (Error::NoDisc | Error::Protected { .. } | Error::Cancelled)) => return Err(err),
+            Err(_) => {
+                for (index, sector) in chunk.as_chunks_mut::<SECTOR>().0.iter_mut().enumerate() {
+                    cancel.check()?;
+                    let at = lba + index as u64;
+                    let mut recovered = false;
+                    for _ in 0..3 {
+                        match reader.read_sectors(at, sector) {
+                            Ok(()) => {
+                                recovered = true;
+                                break;
+                            }
+                            Err(err @ (Error::NoDisc | Error::Protected { .. } | Error::Cancelled)) => return Err(err),
+                            Err(_) => {}
+                        }
+                    }
+                    sink.send(Event::SectorIssue { lba: at, count: 1, recovered });
+                    if !recovered {
+                        sector.fill(0);
+                        bad += 1;
+                        if bad > MAX_BAD {
+                            return Err(Error::BadSector { lba: at, reason: "too much of the disc cannot be read; clean it and try again".into() });
+                        }
                     }
                 }
             }
@@ -45,6 +62,124 @@ pub(super) fn image(reader: &mut dyn SectorReader, out: &mut dyn Write, sink: &d
         }
     }
     Ok(bad)
+}
+
+/// Copies all sectors from `source` to `<out_dir>/<name>.iso` with crash-safe fsync and size check.
+fn copy_sectors_to_iso(context: &Context<'_>, source: &mut dyn SectorReader, name: &str) -> Result<()> {
+    let job = context.job;
+    let expected_bytes = source.sector_count().saturating_mul(SECTOR as u64);
+    if expected_bytes == 0 {
+        return Err(Error::other("disc reported 0 readable sectors; cannot create an ISO image"));
+    }
+    context.need_space(expected_bytes)?;
+    let work = WorkDir::new(&job.spec.out_dir, job.id)?;
+    let part = work.file("disc.iso");
+    let mut out = BufWriter::with_capacity(1 << 20, File::create(&part)?);
+    let bad = image(source, &mut out, job, &job.cancel)?;
+    out.into_inner().map_err(|e| Error::Io(e.into_error()))?.sync_all()?;
+    let part_bytes = std::fs::metadata(&part)?.len();
+    if part_bytes != expected_bytes {
+        return Err(Error::other(format!(
+            "incomplete ISO image: wrote {part_bytes} bytes, expected {expected_bytes} bytes"
+        )));
+    }
+    if bad > 0 {
+        job.warn(&format!("{bad} sectors could not be read and are blank in the copy"));
+    }
+    let path = finish_file(&part, &job.spec.out_dir.join(format!("{name}.iso")))?;
+    crate::game::sync_dir(&job.spec.out_dir);
+    let bytes = std::fs::metadata(&path)?.len();
+    job.send(Event::FileWritten { path, bytes });
+    Ok(())
+}
+
+/// Pulls the entire disc into a single verified `.iso` image file.
+pub fn run_iso(context: &Context<'_>, requested_name: &str) -> Result<()> {
+    let job = context.job;
+    let disc = &job.spec.disc;
+    if disc.kind == DiscKind::AudioCd {
+        return Err(Error::other("an audio CD cannot be saved as a 2048-byte ISO image; rip its audio tracks instead"));
+    }
+    if matches!(context.source(), Source::Folder(_)) {
+        return Err(Error::other("a folder on disk has no raw disc sectors to copy into an ISO image"));
+    }
+    let raw_name = if !requested_name.trim().is_empty() {
+        requested_name.trim()
+    } else if !disc.name.trim().is_empty() {
+        disc.name.trim()
+    } else if !disc.label.trim().is_empty() {
+        disc.label.trim()
+    } else {
+        "Disc"
+    };
+    let name = sanitize_component(raw_name);
+    let reader = context.reader();
+    let slot = reader.acquire(&job.cancel)?;
+    job.set_phase(Phase::Reading);
+    if disc.bytes > 0 {
+        context.need_space(disc.bytes)?;
+    }
+    job.state().steps = (0, 1);
+
+    let css = disc.kind == DiscKind::Dvd && disc.protection.schemes.iter().any(|s| s == "CSS");
+    if css && !mrr_dvd::css_available() {
+        if let Some(tool) = context.tools.makemkvcon.as_ref()
+            && matches!(context.source(), Source::Drive(_))
+        {
+            job.send(Event::Step { name: "Copying the DVD to ISO with MakeMKV".into() });
+            let meter = Mutex::new(Meter::new());
+            let sink = |event: Event| match event {
+                Event::Progress(p) => {
+                    let done = (disc.bytes as f64 * f64::from(p.fraction())) as u64;
+                    let report = meter.lock().unwrap_or_else(|e| e.into_inner()).tick(done, disc.bytes, None);
+                    if let Some(report) = report {
+                        job.send(Event::Progress(report));
+                    }
+                }
+                other => job.send(other),
+            };
+            let work = WorkDir::new(&job.spec.out_dir, job.id)?;
+            let copy = work.file("disc.iso");
+            crate::makemkv::backup(tool, context.source(), &copy, &sink, &job.cancel)?;
+            if let Ok(file) = File::open(&copy) {
+                let _ = file.sync_all();
+            }
+            let path = finish_file(&copy, &job.spec.out_dir.join(format!("{name}.iso")))?;
+            crate::game::sync_dir(&job.spec.out_dir);
+            let bytes = std::fs::metadata(&path)?.len();
+            if bytes == 0 {
+                return Err(Error::other("MakeMKV wrote an empty ISO file"));
+            }
+            job.send(Event::FileWritten { path, bytes });
+            context.release(slot);
+            return Ok(());
+        }
+        return Err(Error::Protected {
+            what: if disc.name.is_empty() { "DVD".into() } else { disc.name.clone() },
+            hint: disc.protection.hint.clone().unwrap_or_else(|| {
+                "This DVD is CSS-encrypted; install libdvdcss or MakeMKV to copy it to an ISO image.".into()
+            }),
+        });
+    }
+
+    if matches!(disc.kind, DiscKind::BluRay | DiscKind::UltraHd) && !disc.protection.schemes.is_empty() {
+        job.warn(&format!(
+            "This disc is copy-protected ({}); the saved ISO is a raw 1:1 image and stays encrypted. Use Back up disc for a decrypted folder copy.",
+            disc.protection.schemes.join(", ")
+        ));
+    }
+
+    job.send(Event::Step { name: "Copying the disc to ISO".into() });
+    let mut source: Box<dyn SectorReader> = if css {
+        let scan = mrr_dvd::scan(&mut *open::files(context.source())?)?;
+        open::dvd(context.source(), &scan, true)?
+    } else {
+        open::sectors(context.source())?
+    };
+    copy_sectors_to_iso(context, &mut *source, &name)?;
+    drop(source);
+    context.release(slot);
+    Ok(())
 }
 
 pub fn run(context: &Context<'_>) -> Result<()> {
@@ -63,7 +198,9 @@ pub fn run(context: &Context<'_>) -> Result<()> {
     let reader = context.reader();
     let slot = reader.acquire(&job.cancel)?;
     job.set_phase(Phase::Reading);
-    context.need_space(disc.bytes)?;
+    if disc.bytes > 0 {
+        context.need_space(disc.bytes)?;
+    }
     job.state().steps = (0, 1);
     // libbluray opens single clips, not the disc as a whole.
     if disc.engine == "makemkv" || (disc.engine == "libbluray" && context.tools.makemkvcon.is_some()) {
@@ -88,9 +225,13 @@ pub fn run(context: &Context<'_>) -> Result<()> {
             let bytes = folder_size(&copy);
             (finish_folder(&copy, &job.spec.out_dir, &name)?, bytes)
         } else {
+            if let Ok(file) = File::open(&copy) {
+                let _ = file.sync_all();
+            }
             let bytes = std::fs::metadata(&copy)?.len();
             (finish_file(&copy, &job.spec.out_dir.join(format!("{name}.iso")))?, bytes)
         };
+        crate::game::sync_dir(&job.spec.out_dir);
         job.send(Event::FileWritten { path, bytes });
         context.release(slot);
         return Ok(());
@@ -99,23 +240,14 @@ pub fn run(context: &Context<'_>) -> Result<()> {
         return Err(Error::other("a full copy of this Blu-ray needs MakeMKV; its titles can be ripped without it"));
     }
     job.send(Event::Step { name: "Copying the whole disc".into() });
-    let work = WorkDir::new(&job.spec.out_dir, job.id)?;
-    let mut source: Box<dyn SectorReader> = if disc.kind == DiscKind::Dvd {
+    let css = disc.kind == DiscKind::Dvd && disc.protection.schemes.iter().any(|s| s == "CSS");
+    let mut source: Box<dyn SectorReader> = if css {
         let scan = mrr_dvd::scan(&mut *open::files(context.source())?)?;
-        open::dvd(context.source(), &scan, disc.protection.schemes.iter().any(|s| s == "CSS"))?
+        open::dvd(context.source(), &scan, true)?
     } else {
         open::sectors(context.source())?
     };
-    let part = work.file("disc.iso");
-    let mut out = BufWriter::with_capacity(1 << 20, File::create(&part)?);
-    let bad = image(&mut *source, &mut out, job, &job.cancel)?;
-    out.into_inner().map_err(|e| Error::Io(e.into_error()))?.sync_all()?;
-    if bad > 0 {
-        job.warn(&format!("{bad} sectors could not be read and are blank in the copy"));
-    }
-    let path = finish_file(&part, &job.spec.out_dir.join(format!("{name}.iso")))?;
-    let bytes = std::fs::metadata(&path)?.len();
-    job.send(Event::FileWritten { path, bytes });
+    copy_sectors_to_iso(context, &mut *source, &name)?;
     drop(source);
     context.release(slot);
     Ok(())
@@ -177,5 +309,66 @@ mod tests {
         assert_eq!(out.len(), 300 * SECTOR);
         assert_eq!((out[199 * SECTOR], out[200 * SECTOR], out[201 * SECTOR]), (199, 0, 201));
         assert_eq!(*issues.lock().unwrap(), [200]);
+    }
+
+    #[test]
+    fn empty_reader_and_protected_errors_fail_immediately() {
+        struct Empty;
+        impl SectorReader for Empty {
+            fn sector_count(&self) -> u64 { 0 }
+            fn read_sectors(&mut self, _: u64, _: &mut [u8]) -> Result<()> { Ok(()) }
+        }
+        let mut out = Vec::new();
+        assert!(image(&mut Empty, &mut out, &mrr_core::NullSink, &CancelToken::new()).is_err());
+
+        struct Locked(u32);
+        impl SectorReader for Locked {
+            fn sector_count(&self) -> u64 { 100 }
+            fn read_sectors(&mut self, _: u64, _: &mut [u8]) -> Result<()> {
+                self.0 += 1;
+                Err(Error::Protected { what: "DVD".into(), hint: "needs CSS".into() })
+            }
+        }
+        let mut locked = Locked(0);
+        let err = image(&mut locked, &mut out, &mrr_core::NullSink, &CancelToken::new()).unwrap_err();
+        assert!(matches!(err, Error::Protected { .. }));
+        assert_eq!(locked.0, 1, "must not waste retries on a copy-protected error");
+    }
+
+    #[test]
+    fn run_iso_writes_complete_verified_iso() {
+        use crate::job::{Job, JobSpec, Work};
+        use crate::queue::Resources;
+        use crate::settings::Settings;
+        use crate::tools::Tools;
+        use mrr_core::Disc;
+        use std::sync::Arc;
+
+        let dir = std::env::temp_dir().join(format!("mrr-iso-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("source.iso");
+        let payload: Vec<u8> = (0..(16 * SECTOR)).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&src, &payload).unwrap();
+        let out_dir = dir.join("out");
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        let spec = JobSpec {
+            source: Source::Iso(src),
+            disc: Disc { kind: DiscKind::Unknown, name: "Raw Test".into(), sectors: 16, bytes: payload.len() as u64, ..Default::default() },
+            work: Work::Iso { name: "My Raw Disc".into() },
+            out_dir: out_dir.clone(),
+            film: None,
+        };
+        let job = Job::new(1, spec, Arc::new(|| {}));
+        let settings = Settings::default();
+        let tools = Tools::default();
+        let resources = Resources::default();
+        crate::session::run(&job, &settings, &tools, &resources).unwrap();
+
+        let expected = out_dir.join("My Raw Disc.iso");
+        assert!(expected.is_file());
+        assert_eq!(std::fs::read(&expected).unwrap(), payload);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

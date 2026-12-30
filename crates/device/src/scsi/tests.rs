@@ -645,6 +645,40 @@ fn cd_metadata_toc_fallback_speed_and_tray_commands() {
 }
 
 #[test]
+fn incompatible_medium_is_detected_via_check_condition_and_silent_request_sense() {
+    // 1. Standard CHECK CONDITION with 02/30/00 (must report Incompatible, NOT Loading).
+    let mut drive = init_mock_drive(0x0000, true, None, 64 * 1024);
+    drive.transport_mut().push_ok(vec![0, 6, 0x04, 0x10, 0x00, 0x02, 0, 0]); // media present
+    drive.transport_mut().push_sense(SK_NOT_READY, 0x30, 0x00); // TUR -> incompatible medium
+    assert_eq!(drive.media_state().unwrap(), MediaState::Incompatible);
+
+    // 2. Silent SATA/ATAPI controller bug (e.g. ASMedia ASM1061): TUR and READ CAPACITY return
+    //    STATUS_GOOD with zeroed data, while explicit REQUEST SENSE reports 02/30/00.
+    drive.transport_mut().push_ok(vec![0, 6, 0x04, 0x10, 0x00, 0x02, 0, 0]); // GESN media present
+    drive.transport_mut().push_ok(Vec::new()); // TUR -> GOOD (swallowed error)
+    drive.transport_mut().push_ok(vec![0; 8]); // READ CAPACITY -> GOOD, 0 sectors
+    let mut sense = vec![0u8; 18];
+    sense[0] = 0x70;
+    sense[2] = SK_NOT_READY;
+    sense[7] = 10;
+    sense[12] = 0x30;
+    sense[13] = 0x00;
+    drive.transport_mut().push_ok(sense); // REQUEST SENSE -> 02/30/00
+    assert_eq!(drive.media_state().unwrap(), MediaState::Incompatible);
+
+    // 3. Audio CD with 0 data capacity still reports Ready when GET CONFIGURATION reports CD-ROM.
+    drive.transport_mut().push_ok(vec![0, 6, 0x04, 0x10, 0x00, 0x02, 0, 0]); // GESN media present
+    drive.transport_mut().push_ok(Vec::new()); // TUR -> GOOD
+    drive.transport_mut().push_ok(vec![0; 8]); // READ CAPACITY -> 0
+    let mut no_sense = vec![0u8; 18];
+    no_sense[0] = 0x70;
+    no_sense[7] = 10;
+    drive.transport_mut().push_ok(no_sense); // REQUEST SENSE -> 00/00/00
+    drive.transport_mut().push_ok(synthetic_config(0x0008, true)[..8].to_vec()); // CD-ROM profile
+    assert_eq!(drive.media_state().unwrap(), MediaState::Ready);
+}
+
+#[test]
 fn read_sectors_validates_buffer_alignment_and_bounds() {
     let mut drive = init_mock_drive(0x0040, false, Some(10), 64 * 1024);
     let mut bad_buf = vec![0u8; 100];
