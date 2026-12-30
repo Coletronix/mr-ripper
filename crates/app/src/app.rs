@@ -16,6 +16,8 @@ pub enum Place {
     Rips,
     /// Copies of whole discs, to rip from.
     Backups,
+    /// What is done when something happens.
+    Plugins,
     Settings,
 }
 
@@ -59,6 +61,8 @@ pub struct App {
     /// The tool whose installation is unfolded in the settings.
     pub open_part: Option<mrr_engine::setup::Part>,
     pub open_jobs: BTreeSet<u64>,
+    /// The plugin whose own page is shown.
+    pub open_plugin: Option<String>,
     pub show_log: bool,
     /// Album covers by release and size; `None` when a picture could not be read.
     pub covers: HashMap<(String, usize), Option<egui::TextureHandle>>,
@@ -100,6 +104,7 @@ impl App {
         let place = match (args.view.as_deref(), &args.prefs) {
             (Some("rips"), _) => Place::Rips,
             (Some("backups"), _) => Place::Backups,
+            (Some(view), _) if view.starts_with("plugin") => Place::Plugins,
             (_, Some(_)) => Place::Settings,
             _ => Place::Disc,
         };
@@ -112,6 +117,7 @@ impl App {
             settings_page: args.prefs.as_deref().map(pages::settings::Page::named).unwrap_or_default(),
             open_part: None,
             open_jobs,
+            open_plugin: args.view.as_deref().and_then(|v| v.strip_prefix("plugin-")).map(str::to_owned),
             show_log: args.view.as_deref() == Some("log"),
             covers: HashMap::new(),
             shot: args.shot,
@@ -186,6 +192,7 @@ impl eframe::App for App {
             Place::Disc => pages::disc::show(self, &mut child),
             Place::Rips => pages::rips::show(self, &mut child),
             Place::Backups => pages::backups::show(self, &mut child),
+            Place::Plugins => pages::plugins::show(self, &mut child),
             Place::Settings => pages::settings::show(self, &mut child),
         }
         pages::disc::log_window(self, &ctx);
@@ -203,5 +210,7 @@ impl eframe::App for App {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+        // Messages about what just ended still get out; programs go on by themselves.
+        self.state.dispatcher.finish(std::time::Duration::from_secs(3), &Default::default());
     }
 }

@@ -21,13 +21,14 @@ pub enum Command {
     ShowLog,
     Rips,
     Backups,
+    Plugins,
     Settings,
 }
 
 impl Command {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Rip, Self::PullIso, Self::Backup, Self::Rescan, Self::Tray, Self::OpenImage, Self::OpenFolder, Self::PickBest, Self::PickAll, Self::PickNone,
-        Self::ShowLog, Self::Rips, Self::Backups, Self::Settings,
+        Self::ShowLog, Self::Rips, Self::Backups, Self::Plugins, Self::Settings,
     ];
 
     pub fn icon(self) -> &'static str {
@@ -45,6 +46,7 @@ impl Command {
             Self::ShowLog => icons::TERMINAL,
             Self::Rips => icons::STACK,
             Self::Backups => icons::ARCHIVE,
+            Self::Plugins => icons::PUZZLE,
             Self::Settings => icons::GEAR,
         }
     }
@@ -65,6 +67,7 @@ impl Command {
             Self::ShowLog => "Show the scan log",
             Self::Rips => "Rips",
             Self::Backups => "Backups",
+            Self::Plugins => "Plugins",
             Self::Settings => "Settings",
         }
     }
@@ -105,7 +108,7 @@ impl Command {
             Self::Tray => on_disc && !busy && tab.is_some_and(|t| t.is_drive()),
             Self::PickBest | Self::PickAll | Self::PickNone => ready,
             Self::ShowLog => on_disc && tab.is_some_and(|t| !t.log.is_empty()),
-            Self::OpenImage | Self::OpenFolder | Self::Rips | Self::Backups | Self::Settings => true,
+            Self::OpenImage | Self::OpenFolder | Self::Rips | Self::Backups | Self::Plugins | Self::Settings => true,
         }
     }
 
@@ -141,6 +144,8 @@ impl Command {
                 app.place = Place::Backups;
                 app.state.find_backups();
             }
+            // Pressed while one plugin is open, it leads back to all of them.
+            Self::Plugins => (app.place, app.open_plugin) = (Place::Plugins, None),
             Self::Settings => app.place = Place::Settings,
         }
     }

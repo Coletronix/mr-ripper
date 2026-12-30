@@ -179,7 +179,8 @@ pub fn run(context: &Context<'_>, picks: &[TitlePick], format: VideoFormat) -> R
     match failures.len() {
         0 => Ok(()),
         _ if titles.len() == 1 => Err(Error::other(failures.into_iter().next().unwrap_or_default())),
-        n => Err(Error::other(format!("{n} of {} titles failed. {}", titles.len(), failures[0]))),
+        n if n < titles.len() => Err(Error::Partial(format!("{n} of {} titles failed. {}", titles.len(), failures[0]))),
+        n => Err(Error::other(format!("All {n} titles failed. {}", failures[0]))),
     }
 }
 

@@ -35,4 +35,29 @@ icons! {
     BROWSE = "\u{e5de}";
     COPY = "\u{e1ca}";
     MORE = "\u{e1fe}";
+    PUZZLE = "\u{e596}";
+    EYE = "\u{e220}";
+    EYE_SLASH = "\u{e224}";
+    PAPER_PLANE = "\u{e398}";
+    TRASH = "\u{e4a6}";
+}
+
+/// The icons a plugin can choose from, by Phosphor's names.
+pub fn named(name: &str) -> &'static str {
+    match name {
+        "device-mobile" => "\u{e1e0}",
+        "discord-logo" => "\u{e61a}",
+        "slack-logo" => "\u{e5a8}",
+        "telegram-logo" => "\u{e5bc}",
+        "globe-simple" => "\u{e28e}",
+        "terminal-window" => TERMINAL,
+        "envelope" => "\u{e214}",
+        "bell" => "\u{e0ce}",
+        "chat-circle" => "\u{e168}",
+        "megaphone" => "\u{e324}",
+        "house" => "\u{e2c2}",
+        "folder" => "\u{e24a}",
+        "lightning" => "\u{e2de}",
+        _ => PUZZLE,
+    }
 }

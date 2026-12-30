@@ -1,7 +1,9 @@
 //! Mr. Ripper without a window: the same engine and settings, for scripts and servers.
 use mrr_core::{CancelToken, Disc, DiscKind, Event, EventSink, LogLevel, Source, StreamKind};
+use mrr_engine::events;
 use mrr_engine::film::Film;
 use mrr_engine::job::{Job, JobSpec, JobState, Phase, TitlePick, Work};
+use mrr_engine::plugins::{self, Dispatcher, Plugins};
 use mrr_engine::queue::{Queue, Resources};
 use mrr_engine::session::{self, Scan};
 use mrr_engine::makemkv_status;
@@ -28,6 +30,8 @@ mrrip - rip DVDs, Blu-rays, 4K discs, audio CDs and ROM game discs
   mrrip tools                  show which helper programs were found, and MakeMKV's licence
   mrrip setup [PART]           install a missing one: ffmpeg libdvdcss makemkv java
   mrrip register KEY           give MakeMKV your key
+  mrrip plugins                list the plugins, and which are on
+  mrrip plugins test NAME      send a test message through one
   mrrip check-4k               ask MakeMKV whether the drives read 4K discs
 
 SOURCE is a drive, a disc image or a folder; the first drive when left out.
@@ -332,6 +336,44 @@ fn film(args: &Args, settings: &Settings, disc: &Disc) -> Result<Option<Film>, S
     }
 }
 
+/// Lists the plugins, or tries one. They are set up in the window; both use the same settings.
+fn plugins(args: &Args, settings: &Settings) -> Result<(), String> {
+    let plugins = Plugins::load(&plugins::folder());
+    if args.words.get(1).is_none() {
+        for plugin in &plugins.list {
+            let on = settings.plugins.get(&plugin.id).is_some_and(|choices| plugin.is_on(choices));
+            println!("{:<12} {:<4} {}", plugin.id, if on { "on" } else { "off" }, plugin.manifest.about);
+        }
+        for broken in &plugins.broken {
+            println!("{}: {}", broken.path.display(), broken.reason);
+        }
+        println!("\nAdded plugins go into {}", plugins::folder().display());
+        return Ok(());
+    }
+    let (Some("test"), Some(name)) = (args.words.get(1).map(String::as_str), args.words.get(2)) else { return Err("try mrrip plugins test NAME".into()) };
+    let plugin = plugins.get(name).ok_or(format!("there is no plugin called {name}"))?;
+    let choices = settings.plugins.get(name).filter(|c| !c.uses.is_empty()).ok_or("set it up in the window first")?;
+    if !plugin.is_allowed(choices) {
+        return Err("allow it in the window first".into());
+    }
+    let dispatcher = Dispatcher::new(Arc::new(|| {}));
+    let cancel = CancelToken::new();
+    let stop = cancel.clone();
+    ctrlc::set_handler(move || stop.cancel()).map_err(|e| e.to_string())?;
+    for (index, chosen) in choices.uses.iter().enumerate() {
+        dispatcher.test(plugin, index, chosen);
+    }
+    dispatcher.finish(Duration::MAX, &cancel);
+    for index in 0..choices.uses.len() {
+        match dispatcher.outcome(name, index).and_then(|outcome| outcome.result) {
+            Some(Ok(())) => println!("It worked"),
+            Some(Err(reason)) => return Err(reason),
+            None => return Err("it did not finish".into()),
+        }
+    }
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let args = args()?;
     let mut settings = Settings::load();
@@ -416,6 +458,7 @@ fn run() -> Result<(), String> {
             setup::register(tools.require_makemkvcon().map_err(|e| e.to_string())?, key).map_err(|e| e.to_string())?;
             println!("MakeMKV accepted the key");
         }
+        Some("plugins") => plugins(&args, &settings)?,
         Some("check-4k") => {
             let tools = Tools::detect(&settings.tool_paths);
             let drives = makemkv_status::drives(tools.require_makemkvcon().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
@@ -449,7 +492,17 @@ fn run() -> Result<(), String> {
                 }
             };
             let sink: &dyn EventSink = &sink;
-            let scan = session::scan(&source, &settings, &tools, sink, &cancel).map_err(|e| e.to_string())?;
+            let dispatcher = Dispatcher::new(Arc::new(|| {}));
+            let ripping = args.words[0] != "scan";
+            if ripping {
+                dispatcher.configure(Plugins::load(&plugins::folder()), settings.plugins.clone());
+            }
+            let _last = Finish(&dispatcher, &cancel);
+            let scan = session::scan(&source, &settings, &tools, sink, &cancel);
+            if let Some(happening) = events::scanned(&source, &scan) {
+                dispatcher.report(&happening);
+            }
+            let scan = scan.map_err(|e| e.to_string())?;
             if args.json {
                 println!("{}", serde_json::to_string_pretty(&scan.disc).map_err(|e| e.to_string())?);
             } else {
@@ -459,10 +512,23 @@ fn run() -> Result<(), String> {
                 return Ok(());
             }
             let spec = job(&args, &mut settings, &scan, source)?;
-            let queue = Queue::new(Arc::default(), Arc::new(session::run), Arc::new(|| {}));
+            let one_film = matches!(&spec.work, Work::Video { .. }) && scan.disc.titles.iter().filter(|t| t.main && t.duplicate_of.is_none()).count() == 1;
+            if one_film && spec.film.is_none() && settings.film_database().is_some() {
+                dispatcher.report(&events::film_unknown(&spec.source, &spec.disc.name));
+            }
+            let queue = Queue::new(Arc::default(), Arc::new(session::run), Arc::new(|| {})).with_reports(Arc::new({
+                let dispatcher = dispatcher.clone();
+                move |happening| {
+                    dispatcher.report(&happening);
+                }
+            }));
             let job = queue.submit(spec, settings, Arc::new(tools));
             let stop = job.cancel.clone();
-            ctrlc::set_handler(move || stop.cancel()).map_err(|e| e.to_string())?;
+            // Pressed again, it also stops waiting for the plugins.
+            ctrlc::set_handler({
+                let (job, leave) = (job.clone(), cancel.clone());
+                move || if stop.is_cancelled() || job.state().phase.is_over() { leave.cancel() } else { stop.cancel() }
+            }).map_err(|e| e.to_string())?;
             let phase = follow(&job);
             let state = job.state();
             for (track, status) in &state.tracks {
@@ -480,6 +546,21 @@ fn run() -> Result<(), String> {
         Some(other) => return Err(format!("{other} is not a command; try mrrip --help")),
     }
     Ok(())
+}
+
+/// Lets the plugins finish before the program ends, however it ends.
+struct Finish<'a>(&'a Dispatcher, &'a CancelToken);
+
+impl Drop for Finish<'_> {
+    fn drop(&mut self) {
+        if !self.0.finish(Duration::from_secs(1), self.1) {
+            eprintln!("Waiting for the plugins; Ctrl+C to leave");
+            self.0.finish(Duration::MAX, self.1);
+        }
+        for (name, reason) in self.0.take_troubles() {
+            eprintln!("warning: {name}: {reason}");
+        }
+    }
 }
 
 fn main() {

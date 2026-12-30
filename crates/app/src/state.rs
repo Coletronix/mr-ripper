@@ -4,7 +4,10 @@ use eframe::egui;
 use mrr_core::{Album, CancelToken, Disc, DiscKind, Event, LogLevel, Need, Progress, Source, StreamKind};
 use mrr_engine::backups::{self, Backup};
 use mrr_engine::film::{Candidate, Film, tmdb::Tmdb};
+use mrr_engine::events::{self, DriveNews, EventKind, Happening};
 use mrr_engine::job::{JobSpec, TitlePick, Work};
+use mrr_engine::makemkv_status::Licence;
+use mrr_engine::plugins::{self, Dispatcher, Plugin, Plugins};
 use mrr_engine::queue::{Queue, Resources};
 use mrr_engine::session::{self, Scan};
 use mrr_engine::settings::{AudioFormat, GameFormat, Settings, VideoFormat};
@@ -141,6 +144,8 @@ pub enum Message {
     Backups(Vec<Folder>),
     BackupDir(Option<PathBuf>),
     BackupFolder(Option<PathBuf>),
+    /// A file for a field of a plugin: the plugin, which use of it, and the field.
+    PluginFile(String, usize, String, Option<PathBuf>),
 }
 
 /// A folder with backups, or why it cannot be looked into.
@@ -168,6 +173,12 @@ pub struct State {
     /// `None` until they were looked for.
     pub backups: Option<Vec<Folder>>,
     pub film_key: FilmKey,
+    pub plugins: Plugins,
+    pub dispatcher: Dispatcher,
+    /// What was told about the disc in each drive, by tab: reading it again is no news.
+    told: BTreeMap<u64, Vec<EventKind>>,
+    /// When MakeMKV was last asked about its licence.
+    licence_asked: std::time::Instant,
     next_key: u64,
     /// Scan runs per tab: a late message from a replaced scan is dropped.
     runs: BTreeMap<u64, u64>,
@@ -191,7 +202,14 @@ impl State {
             let ctx = ctx.clone();
             move || ctx.request_repaint()
         });
-        let queue = Arc::new(Queue::new(resources.clone(), Arc::new(session::run), wake));
+        let dispatcher = Dispatcher::new(wake.clone());
+        let queue = Queue::new(resources.clone(), Arc::new(session::run), wake).with_reports(Arc::new({
+            let dispatcher = dispatcher.clone();
+            move |happening| {
+                dispatcher.report(&happening);
+            }
+        }));
+        let queue = Arc::new(queue);
         let settings = if demo { Settings::default() } else { Settings::load() };
         let mut state = Self {
             saved_settings: settings.clone(),
@@ -205,6 +223,10 @@ impl State {
             setup: Setup::default(),
             backups: None,
             film_key: FilmKey::default(),
+            plugins: Plugins::default(),
+            dispatcher,
+            told: BTreeMap::new(),
+            licence_asked: std::time::Instant::now(),
             next_key: 1,
             runs: BTreeMap::new(),
             sectors: BTreeMap::new(),
@@ -216,10 +238,15 @@ impl State {
             watcher: None,
             demo,
         };
+        state.load_plugins();
         if !demo {
             state.detect_tools();
+            let (dispatcher, news) = (state.dispatcher.clone(), Mutex::new(DriveNews::default()));
             let (sender, ctx) = (Mutex::new(state.sender.clone()), ctx.clone());
             state.watcher = Some(watch::Watcher::start(resources, move |drives| {
+                for happening in news.lock().map(|mut news| news.look(&drives)).unwrap_or_default() {
+                    dispatcher.report(&happening);
+                }
                 if let Ok(sender) = sender.lock() {
                     let _ = sender.send(Message::Drives(drives));
                 }
@@ -374,6 +401,7 @@ impl State {
                         continue;
                     }
                     let Some(index) = self.tabs.iter().position(|tab| tab.key == key) else { continue };
+                    self.scan_news(index, &result);
                     self.tabs[index].state = match *result {
                         Ok(scan) => {
                             let mut selection = Selection::new(&scan, &self.settings);
@@ -446,6 +474,12 @@ impl State {
                         self.find_backups();
                     }
                 }
+                Message::PluginFile(plugin, index, ask, path) => {
+                    let chosen = self.settings.plugins.get_mut(&plugin).and_then(|choices| choices.uses.get_mut(index));
+                    if let (Some(chosen), Some(path)) = (chosen, path) {
+                        chosen.answers.insert(ask, path.to_string_lossy().into_owned());
+                    }
+                }
                 Message::Note(level, text) => self.toast(level, text),
                 Message::Cover(key, index, data) => {
                     let tab = self.tabs.iter_mut().find(|tab| tab.key == key);
@@ -477,7 +511,13 @@ impl State {
                 }
             }
         }
+        for (name, reason) in self.dispatcher.take_troubles() {
+            self.toast(LogLevel::Error, format!("{name}: {reason}"));
+        }
         if self.settings != self.saved_settings && !self.demo && !self.ctx.input(|i| i.pointer.any_down()) {
+            if self.settings.plugins != self.saved_settings.plugins {
+                self.dispatcher.configure(self.plugins.clone(), self.settings.plugins.clone());
+            }
             self.saved_settings = self.settings.clone();
             if let Err(error) = self.settings.save() {
                 self.toast(LogLevel::Error, format!("Settings were not saved: {error}"));
@@ -515,6 +555,9 @@ impl State {
                 TrayState::Loaded => {
                     let before = self.sectors.insert(tab.key, drive.sectors).unwrap_or(0);
                     let swapped = before != 0 && drive.sectors != 0 && before != drive.sectors;
+                    if swapped {
+                        self.told.remove(&tab.key);
+                    }
                     if swapped || matches!(tab.state, TabState::Empty { .. }) {
                         scan.push(tab.key);
                     }
@@ -531,6 +574,7 @@ impl State {
                     }
                     self.runs.entry(tab.key).and_modify(|run| *run += 1);
                     self.sectors.remove(&tab.key);
+                    self.told.remove(&tab.key);
                     tab.state = empty;
                 }
             }
@@ -538,6 +582,81 @@ impl State {
         for key in scan {
             self.scan(key);
         }
+    }
+
+    /// Tells about the disc in a drive, once for each kind of news.
+    fn disc_news(&mut self, index: usize, happening: Happening) {
+        let tab = &self.tabs[index];
+        let Some(kind) = happening.kind.filter(|_| tab.is_drive() && !self.demo) else { return };
+        let told = self.told.entry(tab.key).or_default();
+        if !told.contains(&kind) {
+            told.push(kind);
+            self.dispatcher.report(&happening);
+        }
+    }
+
+    fn scan_news(&mut self, index: usize, result: &mrr_core::Result<Scan>) {
+        if let Some(happening) = events::scanned(&self.tabs[index].source, result) {
+            self.disc_news(index, happening);
+        }
+        // The window can stay open for weeks.
+        if self.licence_asked.elapsed() > std::time::Duration::from_secs(24 * 3600) {
+            self.licence_asked = std::time::Instant::now();
+            self.ask_status();
+        }
+    }
+
+    /// Tells that MakeMKV's licence is about to end, once for each end.
+    pub(crate) fn licence_news(&mut self, licence: &Licence) {
+        let end = licence.to_string();
+        if !self.demo
+            && self.settings.licence_told != end
+            && let Some(happening) = events::licence_ends(licence)
+            && self.dispatcher.report(&happening)
+        {
+            self.settings.licence_told = end;
+        }
+    }
+
+    /// Looks into the folder of added plugins.
+    pub fn load_plugins(&mut self) {
+        // The demo shows no one's own.
+        self.plugins = Plugins::load(&if self.demo { PathBuf::new() } else { plugins::folder() });
+        if !self.demo {
+            self.dispatcher.configure(self.plugins.clone(), self.settings.plugins.clone());
+        }
+    }
+
+    pub fn open_plugins_folder(&mut self) {
+        let folder = plugins::folder();
+        if !self.demo
+            && let Err(error) = std::fs::create_dir_all(&folder).and_then(|()| open::that_detached(&folder))
+        {
+            self.toast(LogLevel::Error, format!("{}: {error}", folder.display()));
+        }
+    }
+
+    /// Puts a pasted link into its plugin and turns that on. A second link gets a use of its own.
+    pub fn use_link(&mut self, plugin: &Plugin, link: String) {
+        let Some(ask) = plugin.manifest.ask.first().map(|ask| ask.id.clone()) else { return };
+        let choices = self.settings.plugins.entry(plugin.id.clone()).or_default();
+        // An added plugin is only turned on by the button that says what it does.
+        choices.on |= plugin.is_built_in();
+        let is = |chosen: &plugins::Use, wanted: &str| chosen.answers.get(&ask).map_or("", |a| a.trim()) == wanted;
+        if choices.uses.iter().any(|chosen| is(chosen, &link)) {
+            return;
+        }
+        let index = choices.uses.iter().position(|chosen| is(chosen, "")).unwrap_or_else(|| {
+            choices.uses.push(plugin.new_use());
+            choices.uses.len() - 1
+        });
+        choices.uses[index].answers.insert(ask, link);
+    }
+
+    pub fn pick_plugin_file(&self, plugin: String, index: usize, ask: String) {
+        self.spawn(move |sender| {
+            let _ = sender.send(Message::PluginFile(plugin, index, ask, rfd::FileDialog::new().set_title("Choose a program or script").pick_file()));
+        });
     }
 
     /// Fetches the cover of a release other than the first, once.
@@ -610,11 +729,18 @@ impl State {
                 None
             }
         };
+        let Some(index) = self.tabs.iter().position(|tab| tab.key == key) else { return };
+        let rips = std::mem::take(&mut self.tabs[index].rip_when_known);
+        let source = self.tabs[index].source.clone();
+        if let Some(film) = &film {
+            self.disc_news(index, events::film_identified(&source, &film.title, film.year()));
+        } else if rips {
+            self.disc_news(index, events::film_unknown(&source, &self.tabs[index].title()));
+        }
         if let Some(film) = film {
             self.set_film(key, film);
         }
-        let Some(index) = self.tabs.iter().position(|tab| tab.key == key) else { return };
-        if std::mem::take(&mut self.tabs[index].rip_when_known) {
+        if rips {
             self.rip(index, RipMode::Default);
         }
     }
