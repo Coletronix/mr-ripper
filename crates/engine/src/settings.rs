@@ -185,6 +185,10 @@ pub struct Settings {
     pub auto_rip: bool,
     /// Paths typed in by the user for tools that are not on PATH.
     pub tool_paths: crate::tools::ToolPaths,
+    /// What is done when something happens, by plugin.
+    pub plugins: std::collections::BTreeMap<String, crate::plugins::Choices>,
+    /// The end of MakeMKV's trial or key that was told about already.
+    pub licence_told: String,
 }
 
 impl Default for Settings {
@@ -222,6 +226,8 @@ impl Default for Settings {
             eject_when_done: false,
             auto_rip: false,
             tool_paths: Default::default(),
+            plugins: Default::default(),
+            licence_told: String::new(),
         }
     }
 }
@@ -268,6 +274,10 @@ impl Settings {
         let dir = config_dir();
         std::fs::create_dir_all(&dir)?;
         let temporary = dir.join("settings.json.new");
+        std::fs::write(&temporary, [])?;
+        // Links and keys in it are nobody else's business.
+        #[cfg(unix)]
+        std::fs::set_permissions(&temporary, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
         std::fs::write(&temporary, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
         std::fs::rename(temporary, dir.join("settings.json"))
     }

@@ -1,0 +1,33 @@
+name = "Discord"
+about = "Posts to a channel on your Discord server."
+icon = "discord-logo"
+matches = ["https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/", "https://ptb.discord.com/api/webhooks/", "https://canary.discord.com/api/webhooks/"]
+help = "In Discord, open the channel's settings, then Integrations, Webhooks, New Webhook, Copy Webhook URL."
+
+[[ask]]
+id = "link"
+label = "Webhook link"
+kind = "secret"
+hint = "https://discord.com/api/webhooks/…"
+
+[[ask]]
+id = "ping"
+label = "Ping"
+hint = "Nobody"
+note = "@here, @everyone, or <@your user ID> for just you"
+optional = true
+
+[[ask]]
+id = "sender"
+label = "Name it posts under"
+hint = "The webhook's own name"
+optional = true
+more = true
+
+[send]
+url = "{link}"
+
+[send.json]
+username = "{sender}"
+content = "{ping}"
+embeds = [{ title = "{title}", description = "{message}", color = "{color}" }]

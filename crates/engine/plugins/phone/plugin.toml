@@ -1,0 +1,35 @@
+name = "Phone"
+about = "Messages on your phone, through the free ntfy app. No account needed."
+icon = "device-mobile"
+website = "https://ntfy.sh"
+help = """
+1. Get the app “ntfy” from Google Play, F-Droid or the App Store.
+2. Android: scan the code. iPhone: press + in the app and type the channel in.
+3. Press Test."""
+
+[[ask]]
+id = "channel"
+label = "Your channel"
+kind = "channel"
+note = "Whoever knows this name can read the messages, so keep it to yourself. They pass through ntfy's server and name your films."
+qr = "ntfy://{server:host}/{channel}?display=Mr.%20Ripper&secure={server:secure}"
+
+[[ask]]
+id = "server"
+label = "Server"
+value = "https://ntfy.sh"
+note = "Change this if you run ntfy yourself"
+more = true
+
+[[ask]]
+id = "token"
+label = "Access token"
+kind = "secret"
+note = "Only for a server or channel that asks for one"
+optional = true
+more = true
+
+[send]
+url = "{server}"
+headers = { Authorization = "Bearer {token}" }
+json = { topic = "{channel}", title = "{title}", message = "{message}", priority = "{priority}" }

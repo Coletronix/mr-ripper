@@ -209,7 +209,7 @@ pub fn run(context: &Context<'_>, picked: &[u8], album: &Album, format: AudioFor
     let bad: u32 = report.tracks.iter().map(|t| t.bad_sectors).sum();
     if bad > 0 {
         let damaged = report.tracks.iter().filter(|t| t.bad_sectors > 0).count();
-        return Err(Error::other(format!("{damaged} tracks have errors that re-reading did not fix; the files were kept. Clean the disc and rip those again.")));
+        return Err(Error::Partial(format!("{damaged} tracks have errors that re-reading did not fix; the files were kept. Clean the disc and rip those again.")));
     }
     context.eject_if_wanted(read_disc);
     Ok(())

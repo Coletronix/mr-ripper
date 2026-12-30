@@ -8,6 +8,7 @@ mod video;
 
 pub use scan::scan;
 
+use crate::events;
 use crate::job::{Job, Phase, Work};
 use crate::queue::{Resources, SlotGuard, Slots};
 use crate::settings::Settings;
@@ -60,8 +61,10 @@ impl Context<'_> {
             Source::Drive(path) if self.settings.eject_when_done => crate::watch::disc_identity(path),
             _ => None,
         };
+        let wanted = self.reader().is_wanted();
         drop(slot);
         self.job.set_phase(Phase::Processing);
+        self.tell_free(wanted);
         disc
     }
     /// Open the tray once all output files are written, when the user wants that, no other job is reading or
@@ -80,8 +83,9 @@ impl Context<'_> {
     }
     /// Give the drive back, and open its tray when the user wants that and no other job needs the disc.
     fn release(&self, slot: SlotGuard<'_>) {
+        let wanted = self.reader().is_wanted();
         if self.settings.eject_when_done
-            && !self.reader().is_wanted()
+            && !wanted
             && let Source::Drive(path) = self.source()
             && let Err(error) = crate::watch::set_tray(path, true)
         {
@@ -89,10 +93,16 @@ impl Context<'_> {
         }
         drop(slot);
         self.job.set_phase(Phase::Processing);
+        self.tell_free(wanted);
+    }
+    fn tell_free(&self, wanted: bool) {
+        if !wanted && matches!(self.source(), Source::Drive(_)) {
+            self.job.report(events::disc_free);
+        }
     }
     fn need_space(&self, bytes: u64) -> Result<()> {
         match crate::space::free(&self.job.spec.out_dir) {
-            Some(free) if free < bytes => Err(Error::other(format!(
+            Some(free) if free < bytes => Err(Error::NoSpace(format!(
                 "not enough space in {}: about {:.1} GB is needed and {:.1} GB is free",
                 self.job.spec.out_dir.display(),
                 bytes as f64 / 1e9,

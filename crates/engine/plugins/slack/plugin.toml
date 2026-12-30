@@ -1,0 +1,16 @@
+name = "Slack"
+about = "Posts to a Slack channel."
+icon = "slack-logo"
+matches = ["https://hooks.slack.com/"]
+website = "https://api.slack.com/apps"
+help = "On Slack's page for apps, make an app, switch on Incoming Webhooks and add one for your channel. Then copy its link."
+
+[[ask]]
+id = "link"
+label = "Webhook link"
+kind = "secret"
+hint = "https://hooks.slack.com/services/…"
+
+[send]
+url = "{link}"
+json = { text = "*{title}*\n{message}" }

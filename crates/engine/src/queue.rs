@@ -1,4 +1,5 @@
 //! The rip queue. A drive reads for one job at a time; muxing and encoding run beside the next read.
+use crate::events::{self, Ending, Happening, Report, Tally};
 use crate::job::{Job, JobSpec, Phase};
 use crate::settings::Settings;
 use crate::tools::Tools;
@@ -98,11 +99,51 @@ pub struct Queue {
     pub resources: Arc<Resources>,
     runner: Arc<Runner>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    reports: Option<Report>,
+    /// How many jobs are not over, and how those before them ended.
+    batch: Arc<Mutex<(usize, Tally)>>,
+}
+
+/// Tells how a job ended, and whether it was the last. Before the job counts as over, so that nobody who waits for that
+/// leaves too early.
+fn conclude(job: &Job, result: Result<()>, batch: &Mutex<(usize, Tally)>, reports: Option<&Report>) {
+    let phase = match &result {
+        Ok(()) => Phase::Done,
+        Err(Error::Cancelled) => Phase::Cancelled,
+        Err(error) => Phase::Failed(error.to_string()),
+    };
+    if let Phase::Failed(reason) = &phase {
+        job.warn(reason);
+    }
+    let ending = match (&result, &phase) {
+        (Err(Error::Partial(reason)), _) => Ending::Partial(reason),
+        (Err(Error::NoSpace(reason)), _) => Ending::NoSpace(reason),
+        (_, Phase::Failed(reason)) => Ending::Failed(reason),
+        (_, Phase::Cancelled) => Ending::Cancelled,
+        _ => Ending::Done,
+    };
+    {
+        // Held to the end, so that the queue's own message comes after those of all its jobs.
+        let mut batch = lock(batch);
+        let news = events::ended(job, ending, &mut batch.1);
+        batch.0 = batch.0.saturating_sub(1);
+        let last = if batch.0 == 0 { events::queue_finished(std::mem::take(&mut batch.1), &news) } else { None };
+        if let Some(reports) = reports {
+            news.into_iter().chain(last).for_each(|happening: Happening| reports(happening));
+        }
+    }
+    job.set_phase(phase);
 }
 
 impl Queue {
     pub fn new(resources: Arc<Resources>, runner: Arc<Runner>, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
-        Self { jobs: Mutex::default(), next_id: AtomicU64::new(1), resources, runner, wake }
+        Self { jobs: Mutex::default(), next_id: AtomicU64::new(1), resources, runner, wake, reports: None, batch: Arc::default() }
+    }
+
+    /// Has someone told about everything that happens to jobs.
+    pub fn with_reports(mut self, reports: Report) -> Self {
+        self.reports = Some(reports);
+        self
     }
 
     pub fn jobs(&self) -> Vec<Job> {
@@ -110,24 +151,19 @@ impl Queue {
     }
 
     pub fn submit(&self, spec: JobSpec, settings: Settings, tools: Arc<Tools>) -> Job {
-        let job = Job::new(self.next_id.fetch_add(1, Ordering::Relaxed), spec, self.wake.clone());
+        let job = Job::new(self.next_id.fetch_add(1, Ordering::Relaxed), spec, self.wake.clone()).with_reports(self.reports.clone());
+        lock(&self.batch).0 += 1;
         lock(&self.jobs).push(job.clone());
+        job.report(events::queued);
+        let (batch, reports) = (self.batch.clone(), self.reports.clone());
         let (runner, resources, running) = (self.runner.clone(), self.resources.clone(), job.clone());
         let spawned = std::thread::Builder::new().name(format!("rip-{}", job.id)).spawn(move || {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runner(&running, &settings, &tools, &resources)));
-            let phase = match outcome {
-                Ok(Ok(())) => Phase::Done,
-                Ok(Err(Error::Cancelled)) => Phase::Cancelled,
-                Ok(Err(error)) => Phase::Failed(error.to_string()),
-                Err(_) => Phase::Failed("internal error; the log has details".into()),
-            };
-            if let Phase::Failed(reason) = &phase {
-                running.warn(reason);
-            }
-            running.set_phase(phase);
+            let result = outcome.unwrap_or_else(|_| Err(Error::other("internal error; the log has details")));
+            conclude(&running, result, &batch, reports.as_ref());
         });
         if let Err(error) = spawned {
-            job.set_phase(Phase::Failed(format!("could not start: {error}")));
+            conclude(&job, Err(Error::other(format!("could not start: {error}"))), &self.batch, self.reports.as_ref());
         }
         job
     }
@@ -158,6 +194,7 @@ impl Queue {
 mod tests {
     use super::*;
     use crate::job::Work;
+    use mrr_core::{Event, Progress};
     use std::sync::atomic::AtomicUsize;
 
     fn spec(drive: &str) -> JobSpec {
@@ -210,6 +247,63 @@ mod tests {
         assert_eq!(phases, [Phase::Done, Phase::Failed("no disc in the drive".into()), Phase::Done]);
         queue.clear_finished();
         assert!(queue.jobs().is_empty());
+    }
+
+    #[test]
+    fn everything_is_told_once_and_in_order() {
+        let runner = |job: &Job, _: &Settings, _: &Tools, r: &Resources| {
+            let reader = r.reader(&job.spec.source);
+            let _slot = reader.acquire(&job.cancel)?;
+            job.set_phase(Phase::Reading);
+            for done in [1, 60, 40, 90, 100] {
+                job.send(Event::Progress(Progress { done, total: 100, ..Default::default() }));
+            }
+            job.send(Event::FileWritten { path: "/x/a.iso".into(), bytes: 5 });
+            match job.id {
+                2 => Err(Error::NoSpace("full".into())),
+                3 => {
+                    job.send(Event::SectorIssue { lba: 1, count: 7, recovered: false });
+                    Ok(())
+                }
+                _ => Ok(()),
+            }
+        };
+        let told: Arc<Mutex<Vec<Happening>>> = Arc::default();
+        let log = told.clone();
+        let queue = Queue::new(Arc::default(), Arc::new(runner), Arc::new(|| {})).with_reports(Arc::new(move |h| lock(&log).push(h)));
+        let held = queue.resources.reader(&Source::Drive("a".into()));
+        let slot = held.acquire(&CancelToken::new()).unwrap();
+        for _ in 0..3 {
+            queue.submit(spec("a"), Settings::default(), Arc::default());
+        }
+        drop(slot);
+        wait(&queue);
+        let told = std::mem::take(&mut *lock(&told));
+        let of = |rip: u64| told.iter().filter(|h| h.details.get("rip") == Some(&rip.into())).map(|h| h.kind.unwrap().id()).collect::<Vec<_>>();
+        let begin = ["rip.queued", "rip.started", "rip.progress", "rip.progress", "rip.file_written"];
+        assert_eq!(of(1), [&begin[..], &["rip.finished"]].concat());
+        assert_eq!(of(2), [&begin[..], &["attention.low_space", "rip.failed"]].concat());
+        assert_eq!(of(3), [&begin[..], &["rip.finished_with_problems"]].concat());
+        let last = told.last().unwrap();
+        assert_eq!((last.kind.unwrap().id(), &last.details["message"]), ("queue.finished", &"1 ready, 1 with problems, 1 failed".into()));
+        assert!(last.covered_by.is_empty());
+        // Not good news, and only about the kind of work that was done.
+        assert_eq!((&last.details["level"], &last.details["priority"]), (&"warning".into(), &4.into()));
+        assert_eq!(last.details["kind"], told[0].details["kind"]);
+        assert_eq!(told.iter().filter(|h| h.kind == last.kind).count(), 1);
+
+        // A single rip is told about by name, and need not be told about twice.
+        lock(&queue.jobs).clear();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let log = told.clone();
+        let queue = Queue::new(Arc::default(), Arc::new(|_: &Job, _: &Settings, _: &Tools, _: &Resources| Err(Error::other("no"))), Arc::new(|| {}))
+            .with_reports(Arc::new(move |h| lock(&log).push(h)));
+        queue.submit(spec("a"), Settings::default(), Arc::default());
+        wait(&queue);
+        let last = lock(&told).pop().unwrap();
+        assert_eq!((&last.details["title"], &last.details["message"]), (&"Disc failed".into(), &"no".into()));
+        assert_eq!(last.covered_by, [events::EventKind::RipFailed]);
+        assert_eq!(last.details["level"], "error");
     }
 
     #[test]

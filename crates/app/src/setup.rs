@@ -203,7 +203,12 @@ impl State {
                     Err(error) => self.setup.failed = Some((part, error)),
                 }
             }
-            News::Status(status) => self.setup.status = status,
+            News::Status(status) => {
+                if let Some(licence) = status.as_ref().map(|s| s.licence()) {
+                    self.licence_news(&licence);
+                }
+                self.setup.status = status;
+            }
             News::Key(result) => {
                 self.setup.key_busy = false;
                 match result {

@@ -123,7 +123,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect) {
     ui.painter().text(pos2(badge.right() + 10.0, badge.center().y), Align2::LEFT_CENTER, "Mr. Ripper", theme::semibold(15.0), tokens.text);
 
     let inner = Rect::from_min_max(rect.min + vec2(10.0, 52.0), rect.max - vec2(11.0, 10.0));
-    let bottom = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 122.0), inner.max);
+    let bottom = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 162.0), inner.max);
     let lists = Rect::from_min_max(inner.min, pos2(inner.right(), bottom.top() - 6.0));
     let mut ui_lists = ui.new_child(UiBuilder::new().max_rect(lists).id_salt("sources"));
     egui::ScrollArea::vertical().id_salt("sources").auto_shrink([false, false]).show(&mut ui_lists, |ui| sources(app, ui));
@@ -138,6 +138,10 @@ pub fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect) {
     let backups = Item { icon: icons::ARCHIVE, progress: None, title: "Backups", note: "", selected: app.place == Place::Backups, badge: None, reserve: 0.0 };
     if item(&mut ui, "backups", &backups).clicked() {
         Command::Backups.run(app);
+    }
+    let plugins = Item { icon: icons::PUZZLE, progress: None, title: "Plugins", note: "", selected: app.place == Place::Plugins, badge: None, reserve: 0.0 };
+    if item(&mut ui, "plugins", &plugins).clicked() {
+        Command::Plugins.run(app);
     }
     let settings = Item { icon: icons::GEAR, progress: None, title: "Settings", note: "", selected: app.place == Place::Settings, badge: None, reserve: 0.0 };
     if item(&mut ui, "settings", &settings).clicked() {
