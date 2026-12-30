@@ -99,8 +99,8 @@ fn message(ui: &mut Ui, presence: f32, spinning: bool, title: &str, text: &str, 
     let center = pos2(area.center().x, area.top() + area.height() * 0.32);
     let picture = DiscPicture { kind: DiscKind::Unknown, sectors: 0, selected: &[], read: &[], head: None, issues: &[], spinning, presence };
     disc_view::paint(ui.painter(), Rect::from_center_size(center, vec2(size, size)), &picture, ui.input(|i| i.time));
-    if spinning || theme::is_spaceballs() {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(if spinning { 50 } else { 75 }));
+    if spinning {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
     }
     let top = center.y + size * 0.5 + 26.0;
     ui.painter().text(pos2(center.x, top), Align2::CENTER_TOP, title, theme::semibold(20.0), t().text);
@@ -220,7 +220,7 @@ fn next_step(app: &mut App, ui: &mut Ui) {
 
 /// How far a running rip is, in one bar and one line.
 pub fn progress(app: &mut App, ui: &mut Ui, job: &Job) {
-    let sb = theme::is_spaceballs();
+    let bevel = t().bevel;
     let lbl = theme::labels();
     let (fraction, line, waiting) = {
         let state = job.state();
@@ -247,7 +247,7 @@ pub fn progress(app: &mut App, ui: &mut Ui, job: &Job) {
     ui.horizontal(|ui| {
         let stop_w = (lbl.stop.len() as f32 * 8.0 + 56.0).clamp(100.0, 180.0);
         let width = (ui.available_width() - stop_w).max(60.0);
-        ui.allocate_ui_with_layout(vec2(width, 26.0), Layout::left_to_right(Align::Center), |ui| bar(ui, fraction, t().accent, if sb { 10.0 } else { 8.0 }));
+        ui.allocate_ui_with_layout(vec2(width, 26.0), Layout::left_to_right(Align::Center), |ui| bar(ui, fraction, t().accent, if bevel { 10.0 } else { 8.0 }));
         if kit::button(ui, icons::X, &lbl.stop).clicked() {
             job.cancel.cancel();
             app.state.toast(LogLevel::Info, format!("Stopping {}", job.spec.title()));
@@ -285,8 +285,8 @@ fn picture(app: &mut App, ui: &Ui, rect: Rect, job: Option<&Job>) {
     let spinning = head.is_some();
     let picture = DiscPicture { kind: disc.kind, sectors: disc.sectors, selected: &selected, read: &read, head, issues: &issues, spinning, presence: 1.0 };
     disc_view::paint(ui.painter(), rect.shrink(4.0), &picture, ui.input(|i| i.time));
-    if spinning || theme::is_spaceballs() {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(if spinning { 60 } else { 75 }));
+    if spinning {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
     }
 }
 

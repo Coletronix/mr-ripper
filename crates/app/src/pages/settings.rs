@@ -211,7 +211,7 @@ fn appearance(app: &mut App, ui: &mut Ui) {
         ui,
         &mut app.looks.theme_labels,
         "Use theme's custom labels",
-        "Let themes rename buttons and sections (for example Spaceballs' “Ludicrous Rip!” and “MR. DVD”). Off keeps Mr. Ripper's standard names.",
+        "Let themes rename buttons and sections (for example Mr. DVD's “MR. DVD” and “SCENE SELECTIONS”). Off keeps Mr. Ripper's standard names.",
     );
     ui.add_space(4.0);
     let themes = theme::library::list();
@@ -232,21 +232,13 @@ fn appearance(app: &mut App, ui: &mut Ui) {
                 painter.hline(side.left() + 8.0..=side.right() - 8.0, y, Stroke::new(3.0, if line == 0 { look.accent } else { mix(look.dim, look.side, 0.5) }));
             }
             let pane = Rect::from_min_max(pos2(side.right() + 9.0, picture.top() + 11.0), picture.max - vec2(9.0, 26.0));
-            painter.rect(pane, 4, look.panel, Stroke::new(1.0, look.border), StrokeKind::Inside);
-            if look.spaceballs {
-                // Mini 1980s console faceplate + stripe + porthole radar scope + framed launch switch.
-                let plate = Rect::from_min_size(side.min + vec2(4.0, 4.0), vec2(side.width() - 8.0, 9.0));
-                painter.rect_filled(plate, 1, egui::Color32::from_rgb(0xd8, 0xd4, 0xc8));
-                painter.hline(plate.left() + 1.0..=plate.right() - 1.0, plate.bottom() - 1.5, Stroke::new(1.5, look.highlight_edge));
-                let sticker = Rect::from_min_max(pos2(side.left() + 4.0, side.bottom() - 12.0), pos2(side.right() - 4.0, side.bottom() - 6.0));
-                painter.rect(sticker, 1, egui::Color32::from_rgb(0x11, 0x12, 0x14), Stroke::new(0.8, look.accent), StrokeKind::Inside);
-                let radar = pos2(pane.left() + 14.0, pane.center().y);
-                painter.circle_filled(radar, 9.5, egui::Color32::from_rgb(0x3a, 0x45, 0x54));
-                painter.circle_filled(radar, 7.5, egui::Color32::from_rgb(0x05, 0x14, 0x0b));
-                painter.circle_stroke(radar, 7.5, Stroke::new(0.9, look.good));
-                painter.line_segment([radar, radar + vec2(5.2, -4.2)], Stroke::new(1.2, look.good));
-                painter.hline(pane.left() + 28.0..=pane.right() - 10.0, pane.top() + 12.0, Stroke::new(3.0, look.text));
-                painter.hline(pane.left() + 28.0..=pane.right() - 24.0, pane.top() + 22.0, Stroke::new(3.0, look.dim));
+            painter.rect(pane, if look.bevel { 2 } else { 4 }, look.panel, Stroke::new(1.0, look.border), StrokeKind::Inside);
+            if look.bevel {
+                // Brushed hardware top strip + beveled CRT card & framed button preview.
+                let bar = Rect::from_min_size(pos2(side.right(), picture.top()), vec2(picture.right() - side.right(), 8.0));
+                painter.rect_filled(bar, egui::CornerRadius { nw: 0, sw: 0, ne: 7, se: 0 }, egui::Color32::from_rgb(0x7c, 0x82, 0x79));
+                painter.hline(pane.left() + 8.0..=pane.right() - 22.0, pane.top() + 12.0, Stroke::new(3.0, look.text));
+                painter.hline(pane.left() + 8.0..=pane.right() - 40.0, pane.top() + 22.0, Stroke::new(3.0, look.dim));
                 let btn = Rect::from_min_max(pos2(pane.right() - 34.0, pane.bottom() + 7.0), pos2(pane.right(), pane.bottom() + 18.0));
                 painter.rect(btn, 2, look.accent, Stroke::new(1.2, look.highlight_edge), StrokeKind::Inside);
             } else {

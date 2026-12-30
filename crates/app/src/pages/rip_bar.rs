@@ -14,29 +14,16 @@ pub const HEIGHT: f32 = 104.0;
 
 pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
     let tokens = t();
-    let sb = theme::is_spaceballs();
     ui.painter().rect_filled(rect, 0, tokens.panel);
-    if sb {
-        // Heavy 1980s metallic control deck: double-beveled chrome rail + edge hazard stripes.
+    if tokens.bevel {
         let p = ui.painter();
         p.hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.2, egui::Color32::from_black_alpha(135)));
         p.hline(rect.x_range(), rect.top() + 1.8, Stroke::new(1.2, egui::Color32::from_white_alpha(38)));
-        p.hline(rect.x_range(), rect.top() + 3.2, Stroke::new(1.0, tokens.border));
-        for side_x in [rect.left() + 5.0, rect.right() - 13.0] {
-            let strip = Rect::from_min_max(pos2(side_x, rect.top() + 10.0), pos2(side_x + 8.0, rect.bottom() - 10.0));
-            let clip = p.with_clip_rect(strip);
-            clip.rect_filled(strip, 1, egui::Color32::from_rgb(0x14, 0x16, 0x18));
-            let mut y = strip.top() - 10.0;
-            while y < strip.bottom() + 10.0 {
-                clip.line_segment([pos2(strip.left() - 2.0, y + 8.0), pos2(strip.right() + 2.0, y)], Stroke::new(3.5, tokens.accent.gamma_multiply(0.85)));
-                y += 11.0;
-            }
-            p.rect_stroke(strip, 1, Stroke::new(0.8, tokens.border), StrokeKind::Inside);
-        }
+        p.hline(rect.x_range(), rect.top() + 3.0, Stroke::new(1.0, tokens.border));
     } else {
         ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, tokens.border));
     }
-    theme::decor::panel(ui.painter(), rect);
+    theme::decor::bottom_bar(ui.painter(), rect);
     let index = app.state.active;
     let Some(TabState::Ready { scan, selection }) = app.state.tab().map(|t| &t.state) else { return };
     let kind = scan.disc.kind;

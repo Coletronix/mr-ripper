@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="24" viewBox="0 0 128 24">
+  <!-- Sunken black LED VU meter housing -->
+  <rect x="0.5" y="0.5" width="127" height="23" rx="1.5" fill="#090b08" stroke="#2b302a" stroke-width="1"/>
+  <line x1="1" y1="1.2" x2="127" y2="1.2" stroke="#000000" stroke-width="1.5"/>
+  <line x1="1" y1="22.8" x2="127" y2="22.8" stroke="#9ea49b" stroke-opacity="0.55" stroke-width="1"/>
+  <!-- 12 vertical glowing LED segments: green -> yellow -> orange -> red -->
+  <rect x="6" y="4" width="6" height="16" fill="#18782c"/>
+  <rect x="16" y="4" width="6" height="16" fill="#22a83c"/>
+  <rect x="26" y="4" width="6" height="16" fill="#32cc4e"/>
+  <rect x="36" y="4" width="6" height="16" fill="#4ce05c"/>
+  <rect x="46" y="4" width="6" height="16" fill="#9cd432"/>
+  <rect x="56" y="4" width="6" height="16" fill="#d9be24"/>
+  <rect x="66" y="4" width="6" height="16" fill="#de861c"/>
+  <rect x="76" y="4" width="6" height="16" fill="#c24216"/>
+  <rect x="86" y="4" width="6" height="16" fill="#941d16"/>
+  <rect x="96" y="4" width="6" height="16" fill="#6b1510"/>
+  <rect x="106" y="4" width="6" height="16" fill="#52110d"/>
+  <rect x="116" y="4" width="6" height="16" fill="#3e0d0a"/>
+  <!-- Crisp glass glare line across the LED lenses -->
+  <rect x="4" y="4" width="120" height="4" fill="#ffffff" fill-opacity="0.16"/>
+</svg>

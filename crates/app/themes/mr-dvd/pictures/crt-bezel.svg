@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bezel" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#90968d"/>
+      <stop offset="48%" stop-color="#62685f"/>
+      <stop offset="100%" stop-color="#363b34"/>
+    </linearGradient>
+  </defs>
+  <!-- Outer brushed-aluminum CRT bezel border with transparent hollow center -->
+  <path fill-rule="evenodd" d="M0,0 H64 V64 H0 Z M13,13 V51 H51 V13 Z" fill="url(#bezel)"/>
+  <!-- Outer sharp specular highlight & shadow -->
+  <line x1="0" y1="0.8" x2="64" y2="0.8" stroke="#bcc2b9" stroke-width="1.4"/>
+  <line x1="0.8" y1="0" x2="0.8" y2="64" stroke="#a6aca3" stroke-width="1.2"/>
+  <line x1="0" y1="63.2" x2="64" y2="63.2" stroke="#181b17" stroke-width="1.6"/>
+  <line x1="63.2" y1="0" x2="63.2" y2="64" stroke="#1d211c" stroke-width="1.6"/>
+  <!-- Deep sunken CRT glass bevel rim -->
+  <rect x="11.5" y="11.5" width="41" height="41" rx="4" fill="none" stroke="#141815" stroke-width="3"/>
+  <rect x="10.2" y="10.2" width="43.6" height="43.6" rx="5" fill="none" stroke="#b3b9b0" stroke-opacity="0.45" stroke-width="1"/>
+  <!-- 4 corner Phillips screws -->
+  <circle cx="6" cy="6" r="2.2" fill="#8b9188" stroke="#1b1f1a" stroke-width="0.7"/>
+  <circle cx="58" cy="6" r="2.2" fill="#8b9188" stroke="#1b1f1a" stroke-width="0.7"/>
+  <circle cx="6" cy="58" r="2.2" fill="#8b9188" stroke="#1b1f1a" stroke-width="0.7"/>
+  <circle cx="58" cy="58" r="2.2" fill="#8b9188" stroke="#1b1f1a" stroke-width="0.7"/>
+</svg>

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bplate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#969c93"/>
+      <stop offset="35%" stop-color="#697067"/>
+      <stop offset="100%" stop-color="#3b403a"/>
+    </linearGradient>
+  </defs>
+  <!-- Brushed aluminum riveted bezel around dark sunken bottom control deck -->
+  <path fill-rule="evenodd" d="M0,0 H64 V64 H0 Z M10,8 V52 H54 V8 Z" fill="url(#bplate)"/>
+  <line x1="0" y1="0.8" x2="64" y2="0.8" stroke="#c8cec5" stroke-width="1.4"/>
+  <line x1="0" y1="63.2" x2="64" y2="63.2" stroke="#141713" stroke-width="1.6"/>
+  <rect x="9.5" y="7.5" width="45" height="45" fill="none" stroke="#161a15" stroke-width="1.5"/>
+  <!-- Corner Phillips bolts -->
+  <circle cx="5" cy="4.5" r="2" fill="#9ca299" stroke="#1c201b" stroke-width="0.6"/>
+  <circle cx="59" cy="4.5" r="2" fill="#9ca299" stroke="#1c201b" stroke-width="0.6"/>
+  <circle cx="5" cy="58" r="2" fill="#9ca299" stroke="#1c201b" stroke-width="0.6"/>
+  <circle cx="59" cy="58" r="2" fill="#9ca299" stroke="#1c201b" stroke-width="0.6"/>
+</svg>

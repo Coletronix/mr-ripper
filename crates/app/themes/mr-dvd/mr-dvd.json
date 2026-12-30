@@ -1,0 +1,63 @@
+{
+  "format": "mr-ripper-theme/1",
+  "id": "mr-dvd",
+  "name": "Mr. DVD",
+  "extends": "dark",
+  "description": "1980s Spaceballs Mr. DVD CRT monitor and brushed aluminum hardware console.",
+  "dark": true,
+  "shape": {
+    "bevel": true,
+    "radius": 2,
+    "panel_radius": 3,
+    "window_radius": 3,
+    "menu_radius": 3
+  },
+  "colors": {
+    "side": "#232722",
+    "base": "#06080f",
+    "panel": "#0b101d",
+    "raised": "#252b26",
+    "border": "#3c6ff5",
+    "field": "#04060b",
+    "field_border": "#345ec9",
+    "hover": "#152342",
+    "text": "#e4eeff",
+    "dim": "#8fa6cc",
+    "accent": "#43d666",
+    "accent_soft": "#122652",
+    "accent_ink": "#8cc2ff",
+    "on_accent": "#07180b",
+    "good": "#3be066",
+    "warning": "#eda126",
+    "error": "#e03128",
+    "highlight_edge": "#4f83ff",
+    "chrome_ink": "#10130f"
+  },
+  "labels": {
+    "app_title": "MR. DVD",
+    "scene_heading": "SCENE SELECTIONS",
+    "episodes_heading": "SCENE SELECTIONS",
+    "main_film": "PLAY",
+    "extras_note": "SPECIAL FEATURES",
+    "rip_film": "PLAY / RIP",
+    "about_tagline": "MR. DVD — 1980s Spaceballs CRT monitor console."
+  },
+  "decor": {
+    "window": { "image": "pictures/window-edge.svg", "slice": 3, "width": 2 },
+    "top_bar": { "image": "pictures/top-bar.svg", "slice": [18, 8, 18, 8], "width": [18, 8, 18, 8], "center": true },
+    "page_frame": { "image": "pictures/crt-bezel.svg", "slice": 14, "width": 9 },
+    "backdrop": { "image": "pictures/crt-screen.svg", "mode": "stretch", "opacity": 0.48 },
+    "panel": { "image": "pictures/crt-card.svg", "slice": 10, "width": 7, "outset": 1, "opacity": 0.92 },
+    "button": { "image": "pictures/button-80s.svg", "slice": 6, "width": 4, "opacity": 0.90 },
+    "sidebar": { "image": "pictures/sidebar-chassis.svg", "mode": "cover", "opacity": 0.46 },
+    "bottom_bar": { "image": "pictures/bottom-panel.svg", "slice": [12, 8, 12, 10], "width": [10, 6, 10, 8] },
+    "disc": { "image": "pictures/disc.svg", "opacity": 0.96 },
+    "ornaments": [
+      { "image": "pictures/vu-meter.svg", "on": "top-bar", "at": "left", "size": [122, 22], "offset": [78, 0] },
+      { "image": "pictures/red-switch.svg", "on": "top-bar", "at": "right", "size": [54, 24], "offset": [-148, 0] },
+      { "image": "pictures/amber-lamp.svg", "on": "sidebar", "at": "bottom-left", "size": 20, "offset": [22, -138] },
+      { "image": "pictures/jewel-lights.svg", "on": "bottom-bar", "at": "bottom-left", "size": [146, 18], "offset": [99, -20] },
+      { "image": "pictures/bottom-switch.svg", "on": "bottom-bar", "at": "bottom-left", "size": [62, 16], "offset": [210, -20] }
+    ]
+  }
+}

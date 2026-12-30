@@ -25,10 +25,10 @@ or a tagged album. For Linux, Windows and macOS, written in Rust.
   and writes a `movie.nfo` from which Jellyfin gets the description and pictures. To have those in the folder right away,
   add a free key from [TMDB](https://www.themoviedb.org).
 - **Works through a stack.** Several drives at once, a queue, and a mode that rips each disc as it goes in.
-- **Custom themes.** Seven built-in themes (including a 1980s *Spaceballs* / Mr. DVD console mode) plus full
-  support for user-created `.json` / `.zip` themes with custom colours, shapes and artwork
-  ([docs/themes.md](docs/themes.md)). Themes preserve Mr. Ripper's standard naming scheme unless custom labels are
-  explicitly enabled in Settings.
+- **Custom themes.** Seven built-in themes (including a 1980s *Spaceballs* Mr. DVD CRT monitor theme built entirely
+  with the theme system) plus full support for user-created `.json` / `.zip` themes with custom colours, shapes and
+  artwork ([docs/themes.md](docs/themes.md)). Themes preserve Mr. Ripper's standard naming scheme unless custom labels
+  are explicitly enabled in Settings.
 
 ![An audio CD](docs/images/cd.png)
 

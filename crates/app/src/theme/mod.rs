@@ -170,8 +170,8 @@ tokens! {
     #[derive(Clone, Copy, Debug, PartialEq, Default)]
     pub struct Tokens {
         pub dark: bool,
-        /// The 1980s Spaceball One / Mr. DVD console chrome renderer (`"style": "spaceballs"`).
-        pub spaceballs: bool,
+        /// Classic 1980s/90s raised/sunken hardware 3-D bevels on cards, buttons, switches and gauges.
+        pub bevel: bool,
         /// Corner radius of controls and buttons.
         pub radius: u8,
         /// Corner radius of cards.
@@ -214,14 +214,16 @@ tokens! {
         accent_ink: Color32,
         /// Ink drawn on top of solid `accent` fills.
         on_accent: Color32,
-        /// Success, verification and Spaceballs radar phosphor colour.
+        /// Success and verification indicator colour.
         good: Color32,
         /// Warning and recovered-sector indicator colour.
         warning: Color32,
         /// Error and unrecovered-sector indicator colour.
         error: Color32,
-        /// Active selection outline and Spaceballs launch-button bezel trim.
+        /// Active selection outline and raised primary button trim.
         highlight_edge: Color32,
+        /// Ink drawn on top of a decorated top chrome bar (e.g. stamped metal title and window buttons).
+        chrome_ink: Color32,
         /// Shadow colour under modal windows.
         window_shadow_color: Color32,
         /// Shadow colour under menus and popups.
@@ -230,22 +232,8 @@ tokens! {
 }
 
 labels! {
-    /// Application title in the sidebar header (and Spaceballs faceplate).
+    /// Application title in the sidebar header (and decorated top bar when present).
     app_title = "Mr. Ripper",
-    /// Small subtitle under the Spaceballs console faceplate title.
-    app_subtitle = "DISC RIPPER · CONSOLE",
-    /// Optional bumper sticker banner above the bottom sidebar navigation (empty hides it).
-    bumper_sticker = "",
-    /// First overhead console status lamp in Spaceballs style.
-    lamp_1 = "DRIVE",
-    /// Second overhead console status lamp in Spaceballs style.
-    lamp_2 = "OPTICS",
-    /// Third overhead console status lamp in Spaceballs style (lit while ripping).
-    lamp_3 = "ACTIVE",
-    /// Overhead CRT status line when idle in Spaceballs style.
-    status_ready = "DISC CONSOLE READY · STANDING BY",
-    /// Overhead CRT status line while ripping in Spaceballs style.
-    status_active = "RIPPING IN PROGRESS",
     /// Sidebar heading for optical drives.
     drives = "Drives",
     /// Sidebar heading for disc images and folders opened from disk.
@@ -354,11 +342,6 @@ pub fn labels() -> Arc<Labels> {
     CURRENT_LABELS.with(|cell| cell.borrow().clone()).unwrap_or_else(standard_labels)
 }
 
-/// True when the active theme uses the 1980s Spaceballs / Mr. DVD console style.
-pub fn is_spaceballs() -> bool {
-    t().spaceballs
-}
-
 pub fn mix(a: Color32, b: Color32, amount: f32) -> Color32 {
     let lerp = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * amount).round() as u8;
     Color32::from_rgba_premultiplied(lerp(a.r(), b.r()), lerp(a.g(), b.g()), lerp(a.b(), b.b()), lerp(a.a(), b.a()))
@@ -376,9 +359,7 @@ pub fn with_accent(mut tokens: Tokens, accent: Option<u32>) -> Tokens {
         tokens.accent_soft = mix(tokens.panel, tokens.accent, if tokens.dark { 0.32 } else { 0.18 });
         tokens.accent_ink = mix(tokens.accent, if tokens.dark { Color32::WHITE } else { Color32::BLACK }, 0.45);
         tokens.on_accent = if luminance(tokens.accent) > 0.29 { rgb(0x101418) } else { Color32::WHITE };
-        if !tokens.spaceballs {
-            tokens.highlight_edge = tokens.accent;
-        }
+        tokens.highlight_edge = tokens.accent;
     }
     tokens
 }
@@ -471,7 +452,7 @@ pub fn apply(ctx: &egui::Context, tokens: Tokens, theme_labels: Arc<Labels>, the
         v.weak_text_color = Some(t.dim);
         v.panel_fill = t.panel;
         v.window_fill = t.panel;
-        v.window_stroke = Stroke::new(if t.spaceballs { 1.5 } else { 1.0 }, t.border);
+        v.window_stroke = Stroke::new(if t.bevel { 1.5 } else { 1.0 }, t.border);
         v.window_corner_radius = CornerRadius::same(t.window_radius);
         v.menu_corner_radius = CornerRadius::same(t.menu_radius);
         let shadow = |sh: ShadowShape, color: Color32| Shadow { offset: sh.offset, blur: sh.blur, spread: sh.spread, color };
@@ -544,28 +525,26 @@ mod tests {
     }
 
     #[test]
-    fn spaceballs_labels_are_all_known_and_opt_in() {
-        let sb_file = file::parse(include_str!("../../themes/spaceballs.json")).unwrap();
-        assert!(sb_file.unknown_labels().is_empty(), "unknown labels in spaceballs.json: {:?}", sb_file.unknown_labels());
-        let sb_tokens = library::builtin("spaceballs").unwrap();
-        let sb_labels = Arc::new(library::builtin_labels("spaceballs").unwrap());
+    fn mr_dvd_labels_are_all_known_and_opt_in() {
+        let f = file::parse(include_str!("../../themes/mr-dvd/mr-dvd.json")).unwrap();
+        assert!(f.unknown_labels().is_empty(), "unknown labels in mr-dvd.json: {:?}", f.unknown_labels());
+        let tokens = library::builtin("mr-dvd").unwrap();
+        let theme_labels = Arc::new(library::builtin_labels("mr-dvd").unwrap());
         let ctx = egui::Context::default();
 
         // With use_theme_labels = false (default), standard Mr. Ripper naming is preserved.
-        apply(&ctx, sb_tokens, sb_labels.clone(), None, false);
-        assert!(is_spaceballs());
-        assert_eq!(labels().rips, "Rips");
-        assert_eq!(labels().backups, "Backups");
-        assert_eq!(labels().settings, "Settings");
-        assert_eq!(labels().rip_film, "Rip the film");
+        apply(&ctx, tokens, theme_labels.clone(), None, false);
+        assert!(t().bevel);
+        assert_eq!(labels().scene_heading, "On this disc");
+        assert_eq!(labels().main_film, "The film");
+        assert_eq!(labels().extras_note, "Extras, trailers and menus");
         assert_eq!(labels().app_title, "Mr. Ripper");
 
         // With use_theme_labels = true, the theme's custom labels activate.
-        apply(&ctx, sb_tokens, sb_labels, None, true);
-        assert_eq!(labels().rips, "Warp Queue");
-        assert_eq!(labels().backups, "Mr. Rental");
-        assert_eq!(labels().settings, "Bridge Controls");
-        assert_eq!(labels().rip_film, "Ludicrous Rip!");
+        apply(&ctx, tokens, theme_labels, None, true);
+        assert_eq!(labels().scene_heading, "SCENE SELECTIONS");
+        assert_eq!(labels().main_film, "PLAY");
+        assert_eq!(labels().extras_note, "SPECIAL FEATURES");
         assert_eq!(labels().app_title, "MR. DVD");
     }
 }

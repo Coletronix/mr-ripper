@@ -146,7 +146,7 @@ impl App {
         let requested = match self.looks.theme.as_str() {
             "system" if ctx.input(|i| i.raw.system_theme) == Some(egui::Theme::Light) => "light",
             "system" => "dark",
-            id => id,
+            id => theme::library::canonical(id),
         };
         let generation = theme::library::generation();
         let (effective_id, base_tokens, labels, decor) = match (
@@ -221,23 +221,13 @@ impl eframe::App for App {
 
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0, theme::t().base);
-        if theme::is_spaceballs() {
-            // Subtle machined spaceship hull panel seams across the background deck.
-            let seam_dark = egui::Stroke::new(1.0, egui::Color32::from_black_alpha(65));
-            let seam_light = egui::Stroke::new(1.0, egui::Color32::from_white_alpha(10));
-            let mut y = full.top() + 120.0;
-            while y < full.bottom() {
-                ui.painter().hline(full.x_range(), y, seam_dark);
-                ui.painter().hline(full.x_range(), y + 1.0, seam_light);
-                y += 140.0;
-            }
-        }
         let side = Rect::from_min_size(full.min, vec2(shell::SIDEBAR, full.height()));
         let page = Rect::from_min_max(pos2(side.right(), full.top()), full.max);
-        theme::decor::backdrop(ui.painter(), page);
+        let body = Rect::from_min_max(page.min + vec2(0.0, shell::TOP), page.max);
+        theme::decor::backdrop(ui.painter(), body);
+        theme::decor::page_frame(ui.painter(), body);
         shell::sidebar(self, ui, side);
         shell::top_strip(self, ui, Rect::from_min_size(page.min, vec2(page.width(), shell::TOP)));
-        let body = Rect::from_min_max(page.min + vec2(0.0, shell::TOP), page.max);
         let mut child = ui.new_child(UiBuilder::new().max_rect(body).id_salt("page"));
         child.set_clip_rect(body);
         match self.place {

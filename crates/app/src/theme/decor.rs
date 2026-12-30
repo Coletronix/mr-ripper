@@ -29,8 +29,8 @@ pub const MAX_RASTER: f32 = 1024.0;
 const MAX_ORNAMENTS: usize = 32;
 const MAX_ORNAMENT: f32 = 160.0;
 /// Strongest picture behind the page or sidebar so text stays readable.
-pub const BACKDROP_OPACITY: f32 = 0.45;
-pub const SIDEBAR_OPACITY: f32 = 0.45;
+pub const BACKDROP_OPACITY: f32 = 0.50;
+pub const SIDEBAR_OPACITY: f32 = 0.50;
 
 /// Picture file extensions and their media types.
 const FORMATS: [(&str, &str); 5] = [
@@ -220,12 +220,14 @@ struct Fill {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 enum Place {
     Window,
+    TopBar,
     Sidebar,
     Panel,
     Page,
+    BottomBar,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
@@ -272,6 +274,10 @@ struct Art {
 #[serde(deny_unknown_fields, default)]
 struct Spec {
     window: Option<Frame>,
+    top_bar: Option<Frame>,
+    sidebar_frame: Option<Frame>,
+    page_frame: Option<Frame>,
+    bottom_bar: Option<Frame>,
     panel: Option<Frame>,
     button: Option<Frame>,
     backdrop: Option<Fill>,
@@ -294,7 +300,15 @@ impl Spec {
                 Err(format!("decor {what}: there is no picture \"{name}\" (put it in the theme's zip, or in its \"images\")"))
             }
         };
-        for (what, f) in [("window", &self.window), ("panel", &self.panel), ("button", &self.button)] {
+        for (what, f) in [
+            ("window", &self.window),
+            ("top_bar", &self.top_bar),
+            ("sidebar_frame", &self.sidebar_frame),
+            ("page_frame", &self.page_frame),
+            ("bottom_bar", &self.bottom_bar),
+            ("panel", &self.panel),
+            ("button", &self.button),
+        ] {
             let Some(f) = f else { continue };
             image(what, &f.image)?;
             for v in f.slice.get() {
@@ -329,7 +343,7 @@ impl Spec {
                 check_range("ornaments.size", v, 1.0, MAX_ORNAMENT)?;
             }
             for v in o.offset {
-                check_range("ornaments.offset", v, -128.0, 128.0)?;
+                check_range("ornaments.offset", v, -256.0, 256.0)?;
             }
             check_range("ornaments.opacity", o.opacity, 0.0, 1.0)?;
         }
@@ -338,7 +352,18 @@ impl Spec {
 
     fn names(&self) -> BTreeSet<&str> {
         let mut out = BTreeSet::new();
-        for f in [&self.window, &self.panel, &self.button].into_iter().flatten() {
+        for f in [
+            &self.window,
+            &self.top_bar,
+            &self.sidebar_frame,
+            &self.page_frame,
+            &self.bottom_bar,
+            &self.panel,
+            &self.button,
+        ]
+        .into_iter()
+        .flatten()
+        {
             out.insert(f.image.as_str());
         }
         for f in [&self.backdrop, &self.sidebar].into_iter().flatten() {
@@ -652,13 +677,46 @@ pub fn window(p: &Painter, rect: Rect) {
     d.ornaments(p, Place::Window, rect);
 }
 
+/// Frame and ornaments over the top chrome strip; returns `true` when a frame was painted.
+pub fn top_bar(p: &Painter, rect: Rect) -> bool {
+    let Some(d) = get(p.ctx()) else { return false };
+    let drew = if let Some(f) = &d.spec.top_bar {
+        d.frame(p, f, rect);
+        true
+    } else {
+        false
+    };
+    d.ornaments(p, Place::TopBar, rect);
+    drew
+}
+
 /// Background fill and ornaments on the sidebar.
 pub fn sidebar(p: &Painter, rect: Rect) {
     let Some(d) = get(p.ctx()) else { return };
     if let Some(f) = &d.spec.sidebar {
         d.fill(p, f, &corners(rect), SIDEBAR_OPACITY);
     }
+    if let Some(f) = &d.spec.sidebar_frame {
+        d.frame(p, f, rect);
+    }
     d.ornaments(p, Place::Sidebar, rect);
+}
+
+/// Frame around the main page viewport (drawn over the page edge, e.g. a CRT monitor bezel).
+pub fn page_frame(p: &Painter, rect: Rect) {
+    let Some(d) = get(p.ctx()) else { return };
+    if let Some(f) = &d.spec.page_frame {
+        d.frame(p, f, rect);
+    }
+}
+
+/// Frame and ornaments over the bottom rip bar.
+pub fn bottom_bar(p: &Painter, rect: Rect) {
+    let Some(d) = get(p.ctx()) else { return };
+    if let Some(f) = &d.spec.bottom_bar {
+        d.frame(p, f, rect);
+    }
+    d.ornaments(p, Place::BottomBar, rect);
 }
 
 /// Frame and ornaments over a card or bottom panel.

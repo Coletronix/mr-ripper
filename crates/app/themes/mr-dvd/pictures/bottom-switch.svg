@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="66" height="18" viewBox="0 0 66 18">
+  <defs>
+    <linearGradient id="amb" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f2c478"/>
+      <stop offset="55%" stop-color="#a66824"/>
+      <stop offset="100%" stop-color="#4f2e0d"/>
+    </linearGradient>
+  </defs>
+  <!-- Tiny chrome toggle switch -->
+  <circle cx="10" cy="9" r="5.5" fill="#232722" stroke="#9ea49b" stroke-width="1"/>
+  <rect x="8.5" y="3" width="3" height="8" rx="1.2" fill="#d8ded5"/>
+  <!-- Chunky chrome-beveled amber square button -->
+  <rect x="23" y="2" width="22" height="14" rx="1" fill="#b4bab1" stroke="#181c17" stroke-width="1"/>
+  <rect x="26" y="4.5" width="16" height="9" fill="url(#amb)"/>
+  <!-- Twin tiny crimson indicator bulbs -->
+  <circle cx="56" cy="5.5" r="2.8" fill="#c9261e" stroke="#181c17" stroke-width="0.9"/>
+  <circle cx="56" cy="12.5" r="2.8" fill="#7a1814" stroke="#181c17" stroke-width="0.9"/>
+</svg>

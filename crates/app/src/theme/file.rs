@@ -29,16 +29,6 @@ const MAX_DEPTH: usize = 16;
 /// The theme every chain ends at; it sets every key.
 pub const ROOT: &str = "dark";
 
-/// How a theme is drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Style {
-    /// Mr. Ripper's standard clean layout and disc graphic.
-    Standard,
-    /// The 1980s Spaceball One / Mr. DVD metallic control deck, targeting scope and plaid gauge.
-    Spaceballs,
-}
-
 /// One theme file as written.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,9 +46,7 @@ pub struct ThemeFile {
     pub author: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dark: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub style: Option<Style>,
-    /// `radius`, `panel_radius`, `window_radius`, `menu_radius`, `control_height`,
+    /// `bevel`, `radius`, `panel_radius`, `window_radius`, `menu_radius`, `control_height`,
     /// `window_shadow`, `popup_shadow`.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub shape: Map<String, Value>,
@@ -87,6 +75,7 @@ pub struct ThemeFile {
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Shape {
+    bevel: bool,
     radius: u8,
     panel_radius: u8,
     window_radius: u8,
@@ -295,7 +284,6 @@ pub fn merge(chain: &[&ThemeFile]) -> ThemeFile {
         deep_merge(&mut merged.decor, &f.decor);
         merged.images.extend(f.images.iter().map(|(k, v)| (k.clone(), v.clone())));
         merged.dark = f.dark.or(merged.dark);
-        merged.style = f.style.or(merged.style);
         deep_merge(&mut merged.shape, &f.shape);
         deep_merge(&mut merged.spacing, &f.spacing);
         deep_merge(&mut merged.text, &f.text);
@@ -327,7 +315,7 @@ pub fn tokens(f: &ThemeFile) -> Result<Tokens, String> {
     }
     let mut t = Tokens {
         dark: f.dark.ok_or("the theme does not say whether it is dark")?,
-        spaceballs: f.style.ok_or("the theme has no style")? == Style::Spaceballs,
+        bevel: shape.bevel,
         radius: shape.radius,
         panel_radius: shape.panel_radius,
         window_radius: shape.window_radius,
@@ -560,7 +548,7 @@ mod tests {
 
     #[test]
     fn text_round_trips() {
-        let files = with_root(&[include_str!("../../themes/spaceballs.json")]);
+        let files = with_root(&[include_str!("../../themes/mr-dvd/mr-dvd.json")]);
         for f in &files {
             let again = parse(&to_text(f)).unwrap();
             assert_eq!(again, *f);

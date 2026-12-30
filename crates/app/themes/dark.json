@@ -4,8 +4,8 @@
   "name": "Dark",
   "description": "Default dark theme. Every other theme builds on this or Light.",
   "dark": true,
-  "style": "standard",
   "shape": {
+    "bevel": false,
     "radius": 6,
     "panel_radius": 10,
     "window_radius": 12,
@@ -45,6 +45,7 @@
     "warning": "#f0b04a",
     "error": "#f4696b",
     "highlight_edge": "@accent",
+    "chrome_ink": "@dim",
     "window_shadow_color": "#0000006e",
     "popup_shadow_color": "#0000006e"
   }

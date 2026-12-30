@@ -18,8 +18,40 @@ const BUILTIN: [(&str, &str); 7] = [
     ("vinyl", include_str!("../../themes/vinyl.json")),
     ("fjord", include_str!("../../themes/fjord.json")),
     ("blossom", include_str!("../../themes/blossom.json")),
-    ("spaceballs", include_str!("../../themes/spaceballs.json")),
+    ("mr-dvd", include_str!("../../themes/mr-dvd/mr-dvd.json")),
 ];
+
+type PictureAsset = (&'static str, &'static [u8]);
+type BuiltinPictures = (&'static str, &'static [PictureAsset]);
+
+/// Pictures bundled with built-in themes: `(theme_id, &[(relative_path, bytes)])`.
+const BUILTIN_PICTURES: &[BuiltinPictures] = &[(
+    "mr-dvd",
+    &[
+        ("pictures/top-bar.svg", include_bytes!("../../themes/mr-dvd/pictures/top-bar.svg")),
+        ("pictures/window-edge.svg", include_bytes!("../../themes/mr-dvd/pictures/window-edge.svg")),
+        ("pictures/vu-meter.svg", include_bytes!("../../themes/mr-dvd/pictures/vu-meter.svg")),
+        ("pictures/red-switch.svg", include_bytes!("../../themes/mr-dvd/pictures/red-switch.svg")),
+        ("pictures/crt-bezel.svg", include_bytes!("../../themes/mr-dvd/pictures/crt-bezel.svg")),
+        ("pictures/crt-screen.svg", include_bytes!("../../themes/mr-dvd/pictures/crt-screen.svg")),
+        ("pictures/crt-card.svg", include_bytes!("../../themes/mr-dvd/pictures/crt-card.svg")),
+        ("pictures/button-80s.svg", include_bytes!("../../themes/mr-dvd/pictures/button-80s.svg")),
+        ("pictures/sidebar-chassis.svg", include_bytes!("../../themes/mr-dvd/pictures/sidebar-chassis.svg")),
+        ("pictures/amber-lamp.svg", include_bytes!("../../themes/mr-dvd/pictures/amber-lamp.svg")),
+        ("pictures/bottom-panel.svg", include_bytes!("../../themes/mr-dvd/pictures/bottom-panel.svg")),
+        ("pictures/jewel-lights.svg", include_bytes!("../../themes/mr-dvd/pictures/jewel-lights.svg")),
+        ("pictures/bottom-switch.svg", include_bytes!("../../themes/mr-dvd/pictures/bottom-switch.svg")),
+        ("pictures/disc.svg", include_bytes!("../../themes/mr-dvd/pictures/disc.svg")),
+    ],
+)];
+
+/// Maps retired theme aliases to their current built-in id.
+pub fn canonical(id: &str) -> &str {
+    match id {
+        "spaceballs" => "mr-dvd",
+        other => other,
+    }
+}
 
 /// The theme used when none is chosen or the chosen one can't be used.
 pub const DEFAULT: &str = file::ROOT;
@@ -35,7 +67,19 @@ fn builtin_files() -> &'static [ThemeFile] {
         BUILTIN
             .iter()
             .filter_map(|(id, text)| match file::parse(text) {
-                Ok(f) if f.id == *id => Some(f),
+                Ok(mut f) if f.id == *id => {
+                    if let Some((_, pics)) = BUILTIN_PICTURES.iter().find(|(tid, _)| tid == id) {
+                        for &(rel, bytes) in *pics {
+                            match decor::data_url(rel, bytes) {
+                                Ok(url) => {
+                                    f.images.insert(rel.to_owned(), url);
+                                }
+                                Err(e) => log::error!("built-in theme {id} picture {rel}: {e}"),
+                            }
+                        }
+                    }
+                    Some(f)
+                }
                 Ok(f) => {
                     log::error!("built-in theme {id} has the id {}", f.id);
                     None
@@ -470,8 +514,13 @@ pub fn remove(id: &str) {
 /// other user themes, those parent values are folded in so the exported file stands alone
 /// (extending the nearest built-in theme instead).
 pub fn export(id: &str) -> Option<(String, String)> {
-    if let Some(&(_, text)) = BUILTIN.iter().find(|(b, _)| *b == id) {
-        return Some((format!("{id}.json"), text.to_string()));
+    if let Some(f) = builtin_file(id) {
+        if !f.images.is_empty() {
+            return Some((format!("{id}.json"), file::to_text(f)));
+        }
+        if let Some(&(_, text)) = BUILTIN.iter().find(|(b, _)| *b == id) {
+            return Some((format!("{id}.json"), text.to_string()));
+        }
     }
     let s = lock();
     let u = s.user.iter().find(|u| u.file.id == id)?;
@@ -617,19 +666,25 @@ pub(crate) mod tests {
             assert!(builtin(id).is_some(), "{id}");
         }
         let ids: Vec<String> = fresh(list).into_iter().map(|l| l.id).collect();
-        assert_eq!(ids, ["dark", "light", "midnight", "vinyl", "fjord", "blossom", "spaceballs"]);
-        assert!(builtin("spaceballs").unwrap().spaceballs);
-        assert!(!builtin("dark").unwrap().spaceballs);
+        assert_eq!(ids, ["dark", "light", "midnight", "vinyl", "fjord", "blossom", "mr-dvd"]);
+        assert!(builtin("mr-dvd").unwrap().bevel);
+        assert!(decor("mr-dvd").unwrap().is_some());
+        assert!(!builtin("dark").unwrap().bevel);
         assert!(!builtin("light").unwrap().dark);
+        // Exporting mr-dvd produces a standalone JSON with its SVG artwork embedded.
+        let (file_name, text) = export("mr-dvd").unwrap();
+        assert_eq!(file_name, "mr-dvd.json");
+        let parsed = file::parse(&text).unwrap();
+        assert!(!parsed.images.is_empty());
     }
 
     #[test]
     fn import_a_file_and_a_zip() {
         fresh(|| {
-            let one = br##"{"format":"mr-ripper-theme/1","name":"Sea Glass","extends":"spaceballs","colors":{"base":"#002233"}}"##;
+            let one = br##"{"format":"mr-ripper-theme/1","name":"Sea Glass","extends":"mr-dvd","colors":{"base":"#002233"}}"##;
             assert_eq!(import("sea.json", one).unwrap(), ["sea-glass"]);
             let t = tokens("sea-glass").unwrap();
-            assert!(t.spaceballs);
+            assert!(t.bevel);
             assert_eq!(t.base, eframe::egui::Color32::from_rgb(0, 0x22, 0x33));
             let pack = zip_store(&[
                 ("pack/base.json", &br##"{"format":"mr-ripper-theme/1","name":"Base","colors":{"panel":"#123456"}}"##[..]),
@@ -654,7 +709,7 @@ pub(crate) mod tests {
     #[test]
     fn import_refuses_built_in_ids_and_broken_sets() {
         fresh(|| {
-            let e = import("x.json", br#"{"format":"mr-ripper-theme/1","name":"Spaceballs"}"#).unwrap_err();
+            let e = import("x.json", br#"{"format":"mr-ripper-theme/1","name":"Mr. DVD"}"#).unwrap_err();
             assert!(e.contains("built-in"), "{e}");
             let e = import("x.json", br#"{"format":"mr-ripper-theme/1","name":"x","extends":"nope"}"#).unwrap_err();
             assert!(e.contains("not installed"), "{e}");
