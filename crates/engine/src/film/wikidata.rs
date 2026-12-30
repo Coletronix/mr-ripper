@@ -315,10 +315,8 @@ impl Wikidata {
                         }
                     }
                     "wiki" if wiki_slug.is_none() => {
-                        if let Some(slug) = val.rsplit("/wiki/").next()
-                            && !slug.is_empty()
-                        {
-                            wiki_slug = Some(slug.to_owned());
+                        if let Some(slug) = wiki_page(val) {
+                            wiki_slug = Some(slug);
                         }
                     }
                     "genre" => {
@@ -510,9 +508,25 @@ fn fetch_wikipedia_suggestion(base: &str, query: &str) -> Option<String> {
     (!cleaned.is_empty()).then(|| cleaned.to_owned())
 }
 
+/// The page part of a Wikipedia link, ready for the summary API. Sitelinks come percent-encoded except for `/`, which is
+/// part of some titles ("Fahrenheit_9/11") and must be encoded so the API does not read it as a path.
+fn wiki_page(url: &str) -> Option<String> {
+    let (_, page) = url.split_once("/wiki/")?;
+    let page = page.split(['?', '#']).next().unwrap_or("");
+    (!page.is_empty()).then(|| page.replace('/', "%2F"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wikipedia_pages_keep_their_slashes() {
+        assert_eq!(wiki_page("https://en.wikipedia.org/wiki/Fahrenheit_9/11").as_deref(), Some("Fahrenheit_9%2F11"));
+        assert_eq!(wiki_page("https://en.wikipedia.org/wiki/Am%C3%A9lie").as_deref(), Some("Am%C3%A9lie"));
+        assert_eq!(wiki_page("https://en.wikipedia.org/wiki/"), None);
+        assert_eq!(wiki_page("https://example.org/page"), None);
+    }
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};

@@ -141,15 +141,22 @@ pub fn run_iso(context: &Context<'_>, requested_name: &str) -> Result<()> {
             let work = WorkDir::new(&job.spec.out_dir, job.id)?;
             let copy = work.file("disc.iso");
             crate::makemkv::backup(tool, context.source(), &copy, &sink, &job.cancel)?;
+            // MakeMKV may write a VIDEO_TS folder rather than an image: that is no ISO, whatever its name.
+            if copy.is_dir() {
+                return Err(Error::other(
+                    "MakeMKV saved this DVD as a folder, not an ISO image; use Back up disc for a folder copy, or install libdvdcss to save an ISO",
+                ));
+            }
             if let Ok(file) = File::open(&copy) {
                 let _ = file.sync_all();
             }
+            let bytes = std::fs::metadata(&copy)?.len();
+            let expected = disc.sectors.saturating_mul(SECTOR as u64);
+            if bytes == 0 || (expected > 0 && bytes != expected) {
+                return Err(Error::other(format!("incomplete ISO image from MakeMKV: {bytes} bytes, expected {expected} bytes")));
+            }
             let path = finish_file(&copy, &job.spec.out_dir.join(format!("{name}.iso")))?;
             crate::game::sync_dir(&job.spec.out_dir);
-            let bytes = std::fs::metadata(&path)?.len();
-            if bytes == 0 {
-                return Err(Error::other("MakeMKV wrote an empty ISO file"));
-            }
             job.send(Event::FileWritten { path, bytes });
             context.release(slot);
             return Ok(());

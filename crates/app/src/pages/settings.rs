@@ -181,7 +181,10 @@ fn names(app: &mut App, ui: &mut Ui) {
             dim(ui, "These are your own names, as written below.");
         }
     }
-    super::film::lookup(app, ui);
+    // Only Jellyfin naming looks films up: other layouts send nothing online.
+    if names == Some(Names::Jellyfin) {
+        super::film::lookup(app, ui);
+    }
     let settings = &mut app.state.settings;
     section(ui, "Films");
     wide(ui, &mut settings.movie_template, &defaults.movie_template);

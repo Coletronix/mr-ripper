@@ -132,6 +132,8 @@ impl Database {
     pub fn picture(&self, path: &str) -> Result<Vec<u8>> {
         match self {
             Self::Tmdb(database) if !path.starts_with("http://") && !path.starts_with("https://") => database.picture(path),
+            // A TMDB path kept from when a key was set: TMDB's image server needs no key.
+            _ if path.starts_with('/') => fetch_picture(&format!("https://image.tmdb.org/t/p/original{path}")),
             _ => fetch_picture(path),
         }
     }
@@ -198,6 +200,9 @@ fn choose(mut known: Vec<Known>, name: &str, length: Duration) -> Option<Film> {
     if wanted.is_empty() {
         return None;
     }
+    let base = wanted.trim_end_matches(|c: char| c.is_ascii_digit());
+    // The first film of a series, seen before the lengths narrow the search down: a sequel comes out after it.
+    let first_year = known.iter().find(|film| film.names.iter().any(|n| plain(n) == base)).map(|film| film.film.year().to_owned());
     known.retain(|film| film.fits(length));
     let same = |film: &Known| film.names.iter().any(|name| plain(name) == wanted);
     let longer = |film: &Known| film.names.iter().any(|name| plain(name).starts_with(&wanted));
@@ -214,12 +219,48 @@ fn choose(mut known: Vec<Known>, name: &str, length: Duration) -> Option<Film> {
     // DVD labels often number sequels ("PIRATES_OF_THE_CARIBBEAN_2") when the real title has a
     // subtitle ("Pirates of the Caribbean: Dead Man's Chest"). If dropping trailing sequel digits
     // leaves a unique runtime-matching title starting with that series prefix, pick it.
-    let base = wanted.trim_end_matches(|c: char| c.is_ascii_digit());
+    // The candidate must not be the first film itself, must not carry a different number ("Ocean's Twelve" for
+    // "OCEANS_11"), and must come out after the first film when that is known.
     if base.len() >= 4 && base.len() < wanted.len() {
-        let series = |film: &Known| film.names.iter().any(|n| plain(n).starts_with(base));
+        let number: u32 = wanted[base.len()..].parse().unwrap_or(0);
+        let later = |film: &Known| match (first_year.as_deref(), film.film.year()) {
+            (Some(first), year) if !first.is_empty() && !year.is_empty() => year > first,
+            _ => true,
+        };
+        let series = |film: &Known| {
+            let names = || film.names.iter().filter(|n| !n.is_empty());
+            names().any(|n| plain(n).starts_with(base))
+                && names().all(|n| plain(n) != base)
+                && names().all(|n| numbers(n).iter().all(|&found| found == number))
+                && later(film)
+        };
         return only(&series);
     }
     None
+}
+
+/// The numbers a title spells out, as digits, words or Roman numerals: "Ocean's Twelve" has 12, "Rocky II" has 2.
+fn numbers(title: &str) -> Vec<u32> {
+    const WORDS: [&str; 20] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen",
+        "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty",
+    ];
+    const ORDINALS: [&str; 10] = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"];
+    // "I", "V" and "X" are left out: they are words and names too ("Malcolm X").
+    const ROMAN: [(&str, u32); 7] = [("ii", 2), ("iii", 3), ("iv", 4), ("vi", 6), ("vii", 7), ("viii", 8), ("ix", 9)];
+    title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .filter_map(|word| {
+            let word = word.to_lowercase();
+            if word.chars().all(|c| c.is_ascii_digit()) {
+                // Years and other long numbers ("2001: A Space Odyssey") are no sequel numbers.
+                return (word.len() <= 2).then(|| word.parse().ok()).flatten();
+            }
+            let at = |list: &[&str]| list.iter().position(|w| *w == word).map(|i| i as u32 + 1);
+            at(&WORDS).or_else(|| at(&ORDINALS)).or_else(|| ROMAN.iter().find(|(r, _)| *r == word).map(|(_, n)| *n))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -242,6 +283,19 @@ mod tests {
             Some(58),
             "sequel number in DVD label matches unique runtime-fitting series entry"
         );
+        let dated = |title: &str, tmdb, released: &str| {
+            Known::from(Film { title: title.into(), tmdb, minutes: 100, released: released.into(), ..Default::default() })
+        };
+        assert_eq!(chosen(&[film("Shrek", 1)], "SHREK_2"), None, "the first film is no sequel");
+        assert_eq!(chosen(&[film("Ocean's Twelve", 1)], "OCEANS_11"), None, "a different number");
+        assert_eq!(chosen(&[film("Ocean's Eleven", 1)], "OCEANS_11"), Some(1), "the same number spelled out");
+        assert_eq!(chosen(&[film("Rocky II", 1)], "ROCKY_2"), Some(1));
+        assert_eq!(
+            chosen(&[dated("Alien", 1, "1979-05-25"), dated("Alien Origins", 2, "1970-01-01")], "ALIEN_2"),
+            None,
+            "a sequel comes out after the first film"
+        );
+        assert_eq!(chosen(&[dated("Alien", 1, "1979-05-25"), dated("Aliens", 2, "1986-07-18")], "ALIEN_2"), Some(2));
     }
 
     #[test]

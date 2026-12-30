@@ -53,21 +53,26 @@ impl Context<'_> {
     fn reader(&self) -> Arc<Slots> {
         self.resources.reader(self.source())
     }
-    /// Give the drive back without ejecting yet, while post-processing writes the final files.
-    fn release_reader(&self, slot: SlotGuard<'_>) {
+    /// Give the drive back without ejecting yet, while post-processing writes the final files. Returns what tells
+    /// this disc apart, so that the tray is opened later only if it still holds the same one.
+    fn release_reader(&self, slot: SlotGuard<'_>) -> Option<(u64, u64)> {
+        let disc = match self.source() {
+            Source::Drive(path) if self.settings.eject_when_done => crate::watch::disc_identity(path),
+            _ => None,
+        };
         drop(slot);
         self.job.set_phase(Phase::Processing);
+        disc
     }
-    /// Open the tray once all output files are written, when the user wants that and no other job
-    /// is reading or waiting on the disc.
-    fn eject_if_wanted(&self) {
-        if !self.settings.eject_when_done {
-            return;
-        }
+    /// Open the tray once all output files are written, when the user wants that, no other job is reading or
+    /// waiting on the disc, and the disc is still the one this job read: another may have gone in meanwhile.
+    fn eject_if_wanted(&self, disc: Option<(u64, u64)>) {
+        let Some(disc) = disc.filter(|_| self.settings.eject_when_done) else { return };
         let reader = self.reader();
         if let Some(_slot) = reader.try_acquire()
             && !reader.is_wanted()
             && let Source::Drive(path) = self.source()
+            && crate::watch::disc_identity(path) == Some(disc)
             && let Err(error) = crate::watch::set_tray(path, true)
         {
             self.job.warn(&format!("The disc was not ejected: {error}"));
