@@ -146,6 +146,10 @@ impl Inner {
         // Someone who presses Test wants to know right away.
         let mut pauses = self.pauses.iter().filter(|_| happening.kind.is_some());
         let result = loop {
+            // A script can have become another one since the plugin was loaded.
+            if matches!(action, Action::Run { .. }) && !plugin.is_unchanged() {
+                break Err("Its files have changed. On the Plugins page, look for plugins again and then allow it".to_owned());
+            }
             match action.perform() {
                 Ok(()) => break Ok(()),
                 Err(trouble) => match pauses.next().filter(|_| trouble.passing) {

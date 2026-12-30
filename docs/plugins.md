@@ -5,7 +5,9 @@ file in it, `plugin.toml`, and no code. The ones that come with Mr. Ripper are
 [made the same way](../crates/engine/plugins).
 
 To add one, press **Plugins → Open the plugins folder**, put its folder there and press the button to look again. It
-stays off until you have seen where it sends to or what it runs, and allowed that. If that changes later, it asks again.
+stays off until you have seen where it sends to or what it runs, and allowed that. If any file in its folder changes
+later, it asks again; so a script that comes with a plugin should keep what it writes somewhere else. The folder may have
+up to 1000 files and 32 MB.
 
 ## An example
 
@@ -46,7 +48,14 @@ esac
 ```
 
 Events wait for each other, so a slow script never runs twice at once. If the list of files is very long, it is left out
-of the argument; standard input always has everything. On Windows, choose a `.bat`, `.cmd`, `.ps1` or `.exe` file.
+of the argument; standard input always has everything.
+
+If Mr. Ripper is closed, a script that is running goes on, but events that were waiting for it are not passed on.
+
+On Windows, choose a `.ps1`, `.exe`, `.bat` or `.cmd` file. Batch files (`.bat`, `.cmd`) take some characters in a disc's
+name for commands. In their `MRR_*` variables `& | < > ^ % "` are therefore `_`, and lists have `;` between their entries.
+A folder or file with such a character in its name has its real name only in the JSON, so a `.ps1` script is the better
+choice.
 
 ## The file
 
@@ -76,7 +85,8 @@ of the argument; standard input always has everything. On Windows, choose a `.ba
 Then one of the two things a plugin can do:
 
 - **`[send]`** a web request: `url`, `method` (POST if not given), `headers`, and `json` or `text`.
-- **`[run]`** a program: `program` and `args`. No shell is involved, so names of discs can do no harm. `{plugin}` is the
+- **`[run]`** a program: `program` and `args`. No shell is involved, and what
+  batch files would take for commands is replaced (see above). `{plugin}` is the
   plugin's own folder, for a script that comes with it: `program = "{plugin}/tell.sh"`. The program gets every detail as an
   environment variable (`MRR_TITLE`, `MRR_FOLDER`; lists have one entry a line) and all of them as JSON on its standard
   input. An exit code other than 0 counts as a failure, and the last line of its error output is shown. After 12 hours it is
@@ -143,7 +153,7 @@ Those that do not fit an event are left out.
 | `album` | the album's title |
 | `artist` | the album's artist |
 | `rip` | the rip's number |
-| `kind` | rip, or backup for a copy of the whole disc, also as an ISO image |
+| `kind` | rip, or backup for a copy of the whole disc, also as an ISO image; left out when a queue had both |
 | `format` | what is made: Lossless MKV, FLAC |
 | `folder` | the folder the files go to |
 | `files` | the files made so far, with their paths |

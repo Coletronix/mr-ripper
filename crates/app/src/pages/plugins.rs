@@ -182,7 +182,11 @@ fn permission(app: &mut App, ui: &mut Ui, plugin: &Plugin, choices: &mut Choices
     if !plugin.is_built_in() {
         let runs = plugin.manifest.run.is_some();
         ui.add(Label::new(RichText::new(if runs { "It runs this on your computer:" } else { "It sends what happens to this address:" }).size(13.0)).wrap());
-        ui.add(Label::new(RichText::new(plugin.action()).font(theme::mono(12.0))).wrap());
+        let mut previews: Vec<_> = choices.uses.iter().map(|chosen| Values { plugin, answers: &chosen.answers, happening: None }.preview()).collect();
+        previews.dedup();
+        for preview in previews {
+            ui.add(Label::new(RichText::new(preview).font(theme::mono(12.0))).wrap());
+        }
         ui.add_space(4.0);
         if !plugin.is_allowed(choices) {
             if choices.on {
@@ -190,7 +194,7 @@ fn permission(app: &mut App, ui: &mut Ui, plugin: &Plugin, choices: &mut Choices
             }
             dim(ui, if runs { "It can do anything you can do. Only allow it if you trust where it came from." } else { "Only allow it if you trust where it came from." });
             if kit::button(ui, icons::CHECK, "Allow and turn on").clicked() {
-                choices.allowed = plugin.manifest.action();
+                choices.allowed = plugin.fingerprint.clone();
                 choices.on = true;
             }
             return;

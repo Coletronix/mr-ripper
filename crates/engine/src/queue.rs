@@ -287,6 +287,9 @@ mod tests {
         let last = told.last().unwrap();
         assert_eq!((last.kind.unwrap().id(), &last.details["message"]), ("queue.finished", &"1 ready, 1 with problems, 1 failed".into()));
         assert!(last.covered_by.is_empty());
+        // Not good news, and only about the kind of work that was done.
+        assert_eq!((&last.details["level"], &last.details["priority"]), (&"warning".into(), &4.into()));
+        assert_eq!(last.details["kind"], told[0].details["kind"]);
         assert_eq!(told.iter().filter(|h| h.kind == last.kind).count(), 1);
 
         // A single rip is told about by name, and need not be told about twice.
@@ -300,6 +303,7 @@ mod tests {
         let last = lock(&told).pop().unwrap();
         assert_eq!((&last.details["title"], &last.details["message"]), (&"Disc failed".into(), &"no".into()));
         assert_eq!(last.covered_by, [events::EventKind::RipFailed]);
+        assert_eq!(last.details["level"], "error");
     }
 
     #[test]

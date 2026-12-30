@@ -211,6 +211,8 @@ impl eframe::App for App {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         // Messages about what just ended still get out; programs go on by themselves.
-        self.state.dispatcher.finish(std::time::Duration::from_secs(3), &Default::default());
+        if !self.state.dispatcher.finish(std::time::Duration::from_secs(3), &Default::default()) {
+            log::warn!("Closed while plugins were at work: a running script goes on, but events still waiting are not passed on");
+        }
     }
 }

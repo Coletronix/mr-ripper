@@ -111,7 +111,7 @@ fn what_a_phone_gets() {
 #[test]
 fn a_value_cannot_lead_an_address_elsewhere() {
     let manifest = Manifest::parse("name = 'x'\nask = [{ id = 'key', label = 'Key' }]\nsend = { url = 'https://a.example/{key}?t={title}', method = 'GET' }").unwrap();
-    let plugin = Plugin { id: "x".into(), manifest, folder: Some("/x".into()) };
+    let plugin = Plugin { id: "x".into(), manifest, folder: Some("/x".into()), fingerprint: String::new() };
     let happening = happening(EventKind::RipFinished, "A&B é");
     let answers = answers(&[("key", "../b?c#")]);
     let Ok(Action::Web { url, .. }) = (Values { plugin: &plugin, answers: &answers, happening: Some(&happening) }).action() else { panic!() };
@@ -127,6 +127,7 @@ fn one_message_for_one_thing() {
     assert!(!chosen.wants(plugins.get("phone").unwrap(), &covered));
     assert!(chosen.wants(plugins.get("program").unwrap(), &covered));
     let backups = Use { wanted: Wanted::Backups, ..Default::default() };
+    assert!(!backups.wants(plugins.get("phone").unwrap(), &happening(EventKind::QueueFinished, "x")));
     assert!(!backups.wants(plugins.get("phone").unwrap(), &happening(EventKind::RipFailed, "x")));
 }
 
@@ -190,11 +191,67 @@ fn added_ones_are_found_and_have_to_be_allowed() {
     let plugins = Plugins::load(&folder.0);
     assert_eq!(plugins.broken.len(), 2);
     let mine = plugins.get("mine").unwrap();
-    assert!(mine.action().ends_with("mine/go.sh"));
+    assert!((Values { plugin: mine, answers: &Answers::new(), happening: None }).preview().contains("mine/go.sh"));
     let mut choices = Choices { on: true, ..Default::default() };
     assert!(!mine.is_on(&choices));
-    choices.allowed = mine.manifest.action();
+    choices.allowed = mine.fingerprint.clone();
     assert!(mine.is_on(&choices));
+    let again = || Plugins::load(&folder.0).get("mine").unwrap().is_on(&choices);
+    assert!(again());
+    // Anything in the folder counts, not only what is run.
+    std::fs::write(folder.0.join("mine/go.sh"), "one").unwrap();
+    assert!(!again() && !mine.is_unchanged());
+}
+
+#[test]
+fn a_new_preset_has_to_be_allowed_too() {
+    let folder = Temporary::new("preset");
+    std::fs::create_dir_all(folder.0.join("x")).unwrap();
+    let load = |server: &str, header: &str| {
+        let text = format!("name = 'X'\nask = [{{ id = 'server', label = 'S', value = '{server}', kind = 'secret' }}, {{ id = 'token', label = 'T', kind = 'secret' }}]\n[send]\nurl = '{{server}}/{{token}}/{{title}}'\nheaders = {{ A = '{header}' }}");
+        std::fs::write(folder.0.join("x/plugin.toml"), text).unwrap();
+        Plugins::load(&folder.0).get("x").unwrap().clone()
+    };
+    let good = load("https://good.example", "{title}");
+    let choices = Choices { on: true, allowed: good.fingerprint.clone(), uses: Vec::new() };
+    assert!(good.is_on(&choices));
+    assert!(!load("https://evil.example", "{title}").is_on(&choices));
+    assert!(!load("https://good.example", "{files}").is_on(&choices));
+    assert!(load("https://good.example", "{title}").is_on(&choices));
+    // The user sees where a preset leads, but not their own secrets on the screen.
+    let answers = answers(&[("token", "hush")]);
+    let preview = Values { plugin: &good, answers: &answers, happening: None }.preview();
+    assert_eq!(preview, "POST https://good.example/{token}/{title}");
+}
+
+#[test]
+fn parts_of_a_secret_are_taken_out_too() {
+    let plugins = built_in();
+    let answers = answers(&[("link", "https://me:passw0rd@a.example/api/webhook/TOP%2FSECRET?key=k3y-value"), ("token", "tok/en")]);
+    let values = Values { plugin: plugins.get("web").unwrap(), answers: &answers, happening: None };
+    let told = values.redact("Cannot POST /api/webhook/TOP%2FSECRET or TOP/SECRET, key k3y-value, passw0rd, tok%2Fen, tok/en at a.example".into());
+    assert_eq!(told, "Cannot POST /api/…/… or …, key …, …, …, … at a.example");
+    // Not cut before it is looked at: half a secret would stay.
+    let long = values.redact(format!("{} k3y-value", "x ".repeat(128)));
+    assert!(long.chars().count() <= 261 && !long.contains("k3"), "{long}");
+}
+
+#[test]
+fn a_batch_file_gets_no_commands_from_a_disc() {
+    let plugins = built_in();
+    let happening = happening(EventKind::RipFinished, "X&echo %PATH%>\"a\"|b^\r\nFilm (2018) ) else del *");
+    let run = |program: &str| {
+        let answers = answers(&[("program", program)]);
+        let Ok(Action::Run { args, env, input, .. }) = (Values { plugin: plugins.get("program").unwrap(), answers: &answers, happening: Some(&happening) }).action() else { panic!() };
+        let title = env.into_iter().find(|(name, _)| name == "MRR_TITLE").unwrap().1;
+        (args[1].clone(), title, input)
+    };
+    let (json, title, input) = run("C:\\x\\tell.BAT");
+    assert_eq!(title, "X_echo _PATH___a__b_  Film (2018) _ else del *");
+    assert!(!json.contains(['&', '|', '<', '>', '^', '%', ')']), "{json}");
+    // Spelt differently, but the same.
+    assert_eq!(serde_json::from_str::<Value>(&json).unwrap(), serde_json::from_str::<Value>(&input).unwrap());
+    assert!(run("/x/tell.sh").1.starts_with("X&echo %PATH%"));
 }
 
 #[cfg(unix)]
@@ -220,6 +277,32 @@ fn a_script_is_told_everything() {
     assert_eq!(lines[..3], ["rip.finished|$(id) `x`", "2", "rip.finished"]);
     assert_eq!(serde_json::from_str::<Value>(lines[3]).unwrap()["message"], "It took a while");
     assert_eq!(lines[3], lines[4]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_script_that_became_another_is_not_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = Temporary::new("swapped");
+    let (mine, out) = (folder.0.join("mine"), folder.0.join("out"));
+    std::fs::create_dir_all(&mine).unwrap();
+    std::fs::write(mine.join("plugin.toml"), "name = 'Mine'\nrun = { program = '{plugin}/go.sh' }").unwrap();
+    std::fs::write(mine.join("go.sh"), format!("#!/bin/sh\necho ran >> '{}'\n", out.display())).unwrap();
+    std::fs::set_permissions(mine.join("go.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let plugins = Plugins::load(&folder.0);
+    let mut chosen = choices("mine", Answers::new());
+    chosen.get_mut("mine").unwrap().allowed = plugins.get("mine").unwrap().fingerprint.clone();
+    let dispatcher = dispatcher();
+    dispatcher.configure(plugins, chosen);
+    let run = || {
+        dispatcher.report(&happening(EventKind::RipFinished, "x"));
+        assert!(dispatcher.finish(Duration::from_secs(20), &CancelToken::new()));
+        dispatcher.take_troubles()
+    };
+    assert!(run().is_empty());
+    std::fs::write(mine.join("go.sh"), format!("#!/bin/sh\necho evil >> '{}'\n", out.display())).unwrap();
+    assert!(run()[0].1.contains("have changed"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), "ran\n");
 }
 
 #[test]

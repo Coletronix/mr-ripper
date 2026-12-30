@@ -2,6 +2,7 @@
 //! with Mr. Ripper are made the same way as anybody else's.
 mod action;
 mod dispatch;
+mod fingerprint;
 mod manifest;
 
 pub use action::{Action, Values};
@@ -78,7 +79,7 @@ impl Use {
 #[serde(default)]
 pub struct Choices {
     pub on: bool,
-    /// What an added plugin was doing when the user allowed it. If that changes, it has to ask again.
+    /// The fingerprint an added plugin had when the user allowed it. If that changes, it has to ask again.
     pub allowed: String,
     pub uses: Vec<Use>,
 }
@@ -90,6 +91,8 @@ pub struct Plugin {
     pub manifest: Manifest,
     /// `None` for one that comes with Mr. Ripper.
     pub folder: Option<PathBuf>,
+    /// Stands for everything in its folder, as it was when it was loaded. Empty for one that comes with Mr. Ripper.
+    pub fingerprint: String,
 }
 
 impl Plugin {
@@ -98,18 +101,14 @@ impl Plugin {
     }
     /// Whether the user agreed to what it does.
     pub fn is_allowed(&self, choices: &Choices) -> bool {
-        self.is_built_in() || choices.allowed == self.manifest.action()
+        self.is_built_in() || (!self.fingerprint.is_empty() && choices.allowed == self.fingerprint)
     }
     pub fn is_on(&self, choices: &Choices) -> bool {
         choices.on && self.is_allowed(choices)
     }
-    /// What an added plugin does, for the user to agree to.
-    pub fn action(&self) -> String {
-        let action = self.manifest.action();
-        match &self.folder {
-            Some(folder) => action.replace("{plugin}", &folder.to_string_lossy()),
-            None => action,
-        }
+    /// Whether what it runs is still what was loaded, and so what the user agreed to.
+    fn is_unchanged(&self) -> bool {
+        self.folder.as_ref().is_none_or(|folder| fingerprint::of(folder).is_ok_and(|now| now == self.fingerprint))
     }
     pub fn takes_link(&self, link: &str) -> bool {
         self.manifest.matches.iter().any(|start| link.starts_with(start))
@@ -159,7 +158,7 @@ impl Plugins {
         let mut plugins = Self::default();
         for (id, text) in BUILT_IN {
             match Manifest::parse(text) {
-                Ok(manifest) => plugins.list.push(Arc::new(Plugin { id: id.into(), manifest, folder: None })),
+                Ok(manifest) => plugins.list.push(Arc::new(Plugin { id: id.into(), manifest, folder: None, fingerprint: String::new() })),
                 Err(reason) => plugins.broken.push(Broken { path: id.into(), reason }),
             }
         }
@@ -177,10 +176,10 @@ impl Plugins {
                     return Err("A plugin that comes with Mr. Ripper has this folder's name; rename the folder".to_owned());
                 }
                 let text = std::fs::read_to_string(&file).map_err(|e| format!("plugin.toml cannot be read: {e}"))?;
-                Manifest::parse(&text)
+                Ok((Manifest::parse(&text)?, fingerprint::of(&path)?))
             };
             match read() {
-                Ok(manifest) => plugins.list.push(Arc::new(Plugin { id, manifest, folder: Some(path) })),
+                Ok((manifest, fingerprint)) => plugins.list.push(Arc::new(Plugin { id, manifest, folder: Some(path), fingerprint })),
                 Err(reason) => plugins.broken.push(Broken { path, reason }),
             }
         }

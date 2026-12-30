@@ -195,15 +195,6 @@ impl Manifest {
             _ => Ok(()),
         }
     }
-
-    /// Where it sends to or what it runs, as the file has it. The user agrees to exactly this.
-    pub fn action(&self) -> String {
-        match (&self.send, &self.run) {
-            (Some(send), _) => format!("{} {}", send.method, send.url),
-            (_, Some(run)) => std::iter::once(&run.program).chain(&run.args).cloned().collect::<Vec<_>>().join(" "),
-            _ => String::new(),
-        }
-    }
 }
 
 /// All details at once, and the plugin's own folder.

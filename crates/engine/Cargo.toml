@@ -19,3 +19,5 @@ ureq.workspace = true
 fs4 = "0.13"
 toml.workspace = true
 getrandom.workspace = true
+ring = "0.17"
+tempfile = "3"

@@ -555,7 +555,9 @@ impl Drop for Finish<'_> {
     fn drop(&mut self) {
         if !self.0.finish(Duration::from_secs(1), self.1) {
             eprintln!("Waiting for the plugins; Ctrl+C to leave");
-            self.0.finish(Duration::MAX, self.1);
+            if !self.0.finish(Duration::MAX, self.1) {
+                eprintln!("warning: left early: a running script goes on, but events still waiting are not passed on");
+            }
         }
         for (name, reason) in self.0.take_troubles() {
             eprintln!("warning: {name}: {reason}");

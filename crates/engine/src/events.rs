@@ -99,7 +99,7 @@ pub const DETAILS: &[(&str, &str)] = &[
     ("album", "the album's title"),
     ("artist", "the album's artist"),
     ("rip", "the rip's number"),
-    ("kind", "rip, or backup for a copy of the whole disc, also as an ISO image"),
+    ("kind", "rip, or backup for a copy of the whole disc, also as an ISO image; left out when a queue had both"),
     ("format", "what is made: Lossless MKV, FLAC"),
     ("folder", "the folder the files go to"),
     ("files", "the files made so far, with their paths"),
@@ -128,12 +128,6 @@ pub struct Happening {
 
 impl Happening {
     pub fn new(kind: Option<EventKind>, title: impl Into<String>, message: impl Into<String>) -> Self {
-        let level = kind.map_or("info", EventKind::level);
-        let color = match level {
-            "error" => 0xE5484D,
-            "warning" => 0xF5A524,
-            _ => 0x30A46C,
-        };
         // Services turn long messages down.
         let short = |text: String| if text.chars().count() > 900 { text.chars().take(900).chain(['…']).collect() } else { text };
         let details = json!({
@@ -142,11 +136,19 @@ impl Happening {
             "message": short(message.into()),
             "time": utc(SystemTime::now()),
             "computer": computer(),
-            "level": level,
-            "priority": if level == "info" { 3 } else { 4 },
-            "color": color,
         });
-        Self { kind, covered_by: Vec::new(), details: if let Value::Object(map) = details { map } else { Map::new() } }
+        let happening = Self { kind, covered_by: Vec::new(), details: if let Value::Object(map) = details { map } else { Map::new() } };
+        happening.at_level(kind.map_or("info", EventKind::level))
+    }
+
+    /// How good or bad it is, and how that looks.
+    fn at_level(self, level: &str) -> Self {
+        let color = match level {
+            "error" => 0xE5484D,
+            "warning" => 0xF5A524,
+            _ => 0x30A46C,
+        };
+        self.with(json!({ "level": level, "priority": if level == "info" { 3 } else { 4 }, "color": color }))
     }
 
     fn with(mut self, details: Value) -> Self {
@@ -212,6 +214,9 @@ pub(crate) struct Tally {
     pub problems: u32,
     pub failed: u32,
     pub cancelled: u32,
+    /// Which kinds of work came to their end.
+    pub rips: bool,
+    pub backups: bool,
 }
 
 /// Something about a rip.
@@ -273,6 +278,9 @@ pub(crate) fn ended(of: &Job, ending: Ending<'_>, tally: &mut Tally) -> Vec<Happ
     {
         problems.insert(0, reason.to_owned());
     }
+    if !matches!(ending, Ending::Cancelled) {
+        *(if copies_disc(&of.spec.work) { &mut tally.backups } else { &mut tally.rips }) = true;
+    }
     let failed = |reason: &str| job(of, EventKind::RipFailed, format!("{name} failed"), reason.to_owned()).with(json!({ "error": reason }));
     match ending {
         Ending::Done | Ending::Partial(_) if !problems.is_empty() => {
@@ -307,7 +315,7 @@ pub(crate) fn ended(of: &Job, ending: Ending<'_>, tally: &mut Tally) -> Vec<Happ
 
 /// The queue ran empty. `None` when everything in it was stopped by hand.
 pub(crate) fn queue_finished(tally: Tally, last: &[Happening]) -> Option<Happening> {
-    let Tally { finished, problems, failed, cancelled } = tally;
+    let Tally { finished, problems, failed, cancelled, rips, backups } = tally;
     let count = finished + problems + failed;
     if count == 0 {
         return None;
@@ -320,7 +328,10 @@ pub(crate) fn queue_finished(tally: Tally, last: &[Happening]) -> Option<Happeni
     let title = text("title").unwrap_or_else(|| "All rips are finished".into());
     let message = text("message").unwrap_or_else(|| parts.into_iter().flatten().collect::<Vec<_>>().join(", "));
     let mut happening = Happening::new(Some(EventKind::QueueFinished), title, message)
-        .with(json!({ "finished": finished, "with_problems": problems, "failed": failed, "cancelled": cancelled }));
+        .with(json!({ "finished": finished, "with_problems": problems, "failed": failed, "cancelled": cancelled }))
+        // After both kinds it is for everyone.
+        .with(json!({ "kind": match (rips, backups) { (true, false) => Some("rip"), (false, true) => Some("backup"), _ => None } }))
+        .at_level(if failed == count { "error" } else if failed + problems > 0 { "warning" } else { "info" });
     if alone.is_some() {
         happening.covered_by = last.iter().filter_map(|h| h.kind).collect();
     }
