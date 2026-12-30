@@ -1,6 +1,7 @@
 //! The pages the sidebar leads to.
 pub mod backups;
 pub mod disc;
+pub mod plugins;
 pub mod rips;
 pub mod settings;
 mod film;

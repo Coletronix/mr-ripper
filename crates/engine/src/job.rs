@@ -1,4 +1,5 @@
 //! What a rip is asked to do, and the state the interface shows while it runs.
+use crate::events::{self, Happening, Report};
 use crate::film::Film;
 use crate::settings::{AudioFormat, GameFormat, VideoFormat};
 use mrr_core::{Album, CancelToken, Disc, Event, EventSink, LogLevel, Progress, Source, TrackVerification};
@@ -93,6 +94,8 @@ pub struct JobState {
     pub files: Vec<(PathBuf, u64)>,
     pub issues: Vec<(u64, u32, bool)>,
     pub tracks: Vec<(u8, TrackVerification)>,
+    /// The last quarter of the work that was told about.
+    quarter: u8,
 }
 
 impl Default for JobState {
@@ -109,6 +112,7 @@ impl Default for JobState {
             files: Vec::new(),
             issues: Vec::new(),
             tracks: Vec::new(),
+            quarter: 0,
         }
     }
 }
@@ -144,18 +148,30 @@ pub struct Job {
     pub cancel: CancelToken,
     state: Arc<Mutex<JobState>>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    reports: Option<Report>,
 }
 
 impl Job {
     pub fn new(id: u64, spec: JobSpec, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
-        Self { id, spec: Arc::new(spec), cancel: CancelToken::new(), state: Arc::default(), wake }
+        Self { id, spec: Arc::new(spec), cancel: CancelToken::new(), state: Arc::default(), wake, reports: None }
+    }
+    pub fn with_reports(mut self, reports: Option<Report>) -> Self {
+        self.reports = reports;
+        self
+    }
+    /// Tells whoever listens. Not to be called while the state is held.
+    pub(crate) fn report(&self, what: impl FnOnce(&Self) -> Happening) {
+        if let Some(reports) = &self.reports {
+            reports(what(self));
+        }
     }
     pub fn state(&self) -> MutexGuard<'_, JobState> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
     pub fn set_phase(&self, phase: Phase) {
-        {
+        let starts = {
             let mut state = self.state();
+            let starts = state.phase == Phase::Waiting && phase == Phase::Reading;
             if state.started.is_none() && phase != Phase::Waiting {
                 state.started = Some(Instant::now());
             }
@@ -163,8 +179,12 @@ impl Job {
                 state.finished = Some(Instant::now());
             }
             state.phase = phase;
-        }
+            starts
+        };
         (self.wake)();
+        if starts {
+            self.report(events::started);
+        }
     }
     /// The step that progress reports are about from now on is worth `weight` units.
     pub fn begin_step(&self, weight: u32) {
@@ -184,7 +204,8 @@ impl Job {
 
 impl EventSink for Job {
     fn send(&self, event: Event) {
-        {
+        let written = if let Event::FileWritten { path, bytes } = &event { Some((path.clone(), *bytes)) } else { None };
+        let quarter = {
             let mut state = self.state();
             match event {
                 Event::Log { level, message } => {
@@ -213,8 +234,18 @@ impl EventSink for Job {
                 }
                 Event::FileWritten { path, bytes } => state.files.push((path, bytes)),
             }
-        }
+            let quarter = (state.fraction() * 4.0) as u8;
+            let further = quarter > state.quarter && quarter < 4 && !state.phase.is_over();
+            state.quarter = state.quarter.max(quarter);
+            further.then_some(quarter)
+        };
         (self.wake)();
+        if let Some((path, bytes)) = written {
+            self.report(|job| events::file_written(job, &path, bytes));
+        }
+        if let Some(quarter) = quarter {
+            self.report(|job| events::progress(job, quarter * 25));
+        }
     }
 }
 

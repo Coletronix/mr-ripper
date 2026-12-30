@@ -17,6 +17,12 @@ pub enum Error {
     /// Something has to be set up before this can work.
     #[error("{message}")]
     Blocked { need: crate::Need, message: String },
+    /// Files were made, but not all of them, or not whole.
+    #[error("{0}")]
+    Partial(String),
+    /// The output folder cannot hold what is to be written.
+    #[error("{0}")]
+    NoSpace(String),
     #[error("not found on disc: {0}")]
     NotFound(String),
     #[error("malformed disc structure: {0}")]

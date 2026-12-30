@@ -1,6 +1,7 @@
 //! Rip jobs: tools, muxing, encoding, MakeMKV, naming, metadata
 
 pub mod backups;
+pub mod events;
 pub mod ffmpeg;
 pub mod film;
 pub mod game;
@@ -11,6 +12,7 @@ pub mod makemkv_status;
 pub mod names;
 pub mod naming;
 pub mod picks;
+pub mod plugins;
 pub mod probe;
 pub mod queue;
 pub mod session;

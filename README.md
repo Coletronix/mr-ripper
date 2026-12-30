@@ -24,6 +24,9 @@ or a tagged album. For Linux, Windows and macOS, written in Rust.
   (Settings, File names). It finds the film and its year on [Wikidata](https://www.wikidata.org), without an account,
   and writes a `movie.nfo` from which Jellyfin gets the description and pictures. To have those in the folder right away,
   add a free key from [TMDB](https://www.themoviedb.org).
+- **Tells you when it is done.** A message on your phone, a post on Discord or Slack, any webhook, or a script of yours,
+  for whatever you pick: a finished queue, a failed rip, a disc that needs you. Set it up under **Plugins**; no code and no
+  accounts of ours. [More kinds can be added](docs/plugins.md) with a small text file.
 - **Works through a stack.** Several drives at once, a queue, and a mode that rips each disc as it goes in.
 
 ![An audio CD](docs/images/cd.png)
@@ -68,6 +71,7 @@ mrrip backup                     back up the whole disc, to rip from later
 mrrip backups                    list the backups
 mrrip rip --jellyfin --year 2018 name the film the way Jellyfin likes
 mrrip setup makemkv              install something that is missing
+mrrip plugins                    list the plugins; try one with: plugins test phone
 mrrip check-4k                   see whether the drives read 4K discs
 ```
 

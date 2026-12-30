@@ -1,0 +1,23 @@
+name = "Web address"
+about = "Sends the details as JSON to any address: Home Assistant, Zapier, n8n or your own server."
+icon = "globe-simple"
+help = "The service you want to use calls this a webhook, and gives you a link to paste here."
+
+[[ask]]
+id = "link"
+label = "Webhook link"
+kind = "secret"
+hint = "https://…"
+
+[[ask]]
+id = "token"
+label = "Access token"
+kind = "secret"
+note = "Sent as “Authorization: Bearer …”, for services that want one"
+optional = true
+more = true
+
+[send]
+url = "{link}"
+headers = { Authorization = "Bearer {token}" }
+json = "{details}"

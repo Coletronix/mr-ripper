@@ -19,6 +19,8 @@ thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+getrandom = "0.3"
 libloading = "0.8"
 # ring rather than aws-lc: it links statically everywhere, so a build runs on other machines too.
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "json"] }

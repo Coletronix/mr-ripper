@@ -1,0 +1,17 @@
+name = "Run a script"
+about = "Runs a script or program of yours whenever something happens."
+icon = "terminal-window"
+help = """
+Your script is started each time, with two arguments: the event's name, such as rip.finished, and everything about it as \
+JSON. The same details are there as environment variables too, such as MRR_TITLE and MRR_FOLDER. For a script per event, \
+set up another one below."""
+every_event = true
+
+[[ask]]
+id = "program"
+label = "Script or program"
+kind = "file"
+
+[run]
+program = "{program}"
+args = ["{event}", "{details}"]

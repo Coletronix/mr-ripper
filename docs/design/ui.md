@@ -5,6 +5,8 @@ under the page). Nothing opens a second window except a log.
 
 - `shell.rs` draws the frame: sidebar, title strip, resize edges, messages.
 - `pages/` holds one file per page, and one per part of the disc page: `titles`, `tracks`, `rip_bar`.
+- `pages/plugins.rs` draws every plugin's page from its `plugin.toml` (see [plugins](../plugins.md)); no plugin has drawing
+  code of its own.
 - `commands.rs` lists everything the user can do, once, with its words, icon, shortcut and when it is allowed. Buttons,
   menus and shortcuts all come from there.
 - `kit.rs` has the few controls, `theme.rs` the colours. Pages name a colour's job (`accent`, `dim`), never a value.
