@@ -1,5 +1,7 @@
-//! Finding out which film a disc holds, so that Jellyfin takes it for the right one. Wikidata answers that for everybody;
-//! with the user's key, TMDB also gives the description and pictures.
+//! Finding out which film a disc holds, so that Jellyfin, Kodi and Plex show its details and poster automatically.
+//!
+//! Works out of the box without any account, login or API key using Wikidata, Wikipedia and IMDb public artwork;
+//! an optional TMDB key can still be supplied for TMDB backdrops and logos.
 pub mod tmdb;
 pub mod wikidata;
 
@@ -28,12 +30,14 @@ pub struct Film {
     pub age_rating: String,
     pub collection: String,
     pub genres: Vec<String>,
+    pub directors: Vec<String>,
+    pub actors: Vec<String>,
     pub studios: Vec<String>,
     pub countries: Vec<String>,
     pub tags: Vec<String>,
     /// YouTube ids.
     pub trailers: Vec<String>,
-    /// Paths on TMDB's picture server.
+    /// Poster path on TMDB's image server (starts with `/`) or a full `https://` image URL.
     pub poster: Option<String>,
     pub backdrop: Option<String>,
     pub logo: Option<String>,
@@ -42,6 +46,15 @@ pub struct Film {
 impl Film {
     pub fn year(&self) -> &str {
         self.released.get(..4).unwrap_or("")
+    }
+
+    /// True when descriptive fields beyond bare database IDs have been populated.
+    pub fn has_details(&self) -> bool {
+        !self.plot.is_empty()
+            || !self.genres.is_empty()
+            || !self.directors.is_empty()
+            || !self.actors.is_empty()
+            || !self.studios.is_empty()
     }
 }
 
@@ -71,11 +84,17 @@ impl From<Film> for Known {
 
 impl Known {
     fn fits(&self, length: Duration) -> bool {
+        // PAL discs play at 25 fps (4% faster than 24 fps NTSC), and Wikidata sometimes records
+        // the PAL runtime for a film whose NTSC disc is 4% longer. Keep the reverse-PAL slack
+        // tight (2 min) so an ordinary shorter cut cannot stretch to match an extended cut.
+        const REVERSE_PAL_NEAR: Duration = Duration::from_secs(2 * 60);
         self.minutes.iter().filter(|&&minutes| minutes > 0).any(|&minutes| {
             let known = Duration::from_secs(u64::from(minutes) * 60);
-            // PAL discs play the same film at 25 frames a second.
             let fast = known.mul_f64(24.0 / 25.0);
-            known.abs_diff(length) <= NEAR || fast.abs_diff(length) <= NEAR
+            let slow = known.mul_f64(25.0 / 24.0);
+            known.abs_diff(length) <= NEAR
+                || fast.abs_diff(length) <= NEAR
+                || slow.abs_diff(length) <= REVERSE_PAL_NEAR
         })
     }
 }
@@ -104,10 +123,55 @@ impl Database {
         }
     }
 
-    /// The source of descriptions and pictures, if this is it.
+    /// The source of TMDB backdrops/logos, if the user configured a TMDB key.
     pub fn tmdb(&self) -> Option<&Tmdb> {
         if let Self::Tmdb(database) = self { Some(database) } else { None }
     }
+
+    /// Download a poster, backdrop, or logo from either TMDB or a direct public image URL.
+    pub fn picture(&self, path: &str) -> Result<Vec<u8>> {
+        match self {
+            Self::Tmdb(database) if !path.starts_with("http://") && !path.starts_with("https://") => database.picture(path),
+            _ => fetch_picture(path),
+        }
+    }
+}
+
+/// Download a verified image (`JPEG`, `PNG`, or `WebP`) from an allowed public artwork URL.
+pub(crate) fn fetch_picture(url: &str) -> Result<Vec<u8>> {
+    if !allowed_picture_url(url) {
+        return Err(mrr_core::Error::other(format!("refused untrusted artwork URL: {url}")));
+    }
+    let failed = |error: ureq::Error| mrr_core::Error::other(format!("artwork did not arrive: {error}"));
+    let mut response = agent().get(url).call().map_err(failed)?;
+    if response.status().as_u16() != 200 {
+        return Err(mrr_core::Error::other(format!("artwork server answered with error {}", response.status().as_u16())));
+    }
+    let bytes = response.body_mut().with_config().limit(60 << 20).read_to_vec().map_err(failed)?;
+    if !looks_like_image(&bytes) {
+        return Err(mrr_core::Error::malformed("artwork response was not a valid JPEG, PNG, or WebP image"));
+    }
+    Ok(bytes)
+}
+
+fn allowed_picture_url(url: &str) -> bool {
+    if let Some(rest) = url.strip_prefix("https://") {
+        let host = rest.split(['/', ':', '?']).next().unwrap_or("").to_ascii_lowercase();
+        return matches!(host.as_str(), "m.media-amazon.com" | "upload.wikimedia.org" | "image.tmdb.org");
+    }
+    if cfg!(test)
+        && let Some(rest) = url.strip_prefix("http://")
+    {
+        let host = rest.split(['/', ':', '?']).next().unwrap_or("");
+        return matches!(host, "127.0.0.1" | "localhost");
+    }
+    false
+}
+
+fn looks_like_image(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || (bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
 }
 
 fn agent() -> ureq::Agent {
@@ -115,7 +179,7 @@ fn agent() -> ureq::Agent {
         .tls_config(mrr_cdda::tls())
         .timeout_global(Some(Duration::from_secs(30)))
         .timeout_connect(Some(Duration::from_secs(8)))
-        .user_agent(concat!("MrRipper/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("MrRipper/", env!("CARGO_PKG_VERSION"), " (https://github.com/Coletronix/mr-ripper)"))
         .http_status_as_error(false)
         .build();
     ureq::Agent::new_with_config(config)
@@ -141,7 +205,21 @@ fn choose(mut known: Vec<Known>, name: &str, length: Duration) -> Option<Film> {
         let mut fitting = known.iter().filter(|film| test(film));
         fitting.next().filter(|_| fitting.next().is_none()).map(|known| known.film.clone())
     };
-    if known.iter().any(same) { only(&same) } else { only(&longer) }
+    if known.iter().any(same) {
+        return only(&same);
+    }
+    if let Some(found) = only(&longer) {
+        return Some(found);
+    }
+    // DVD labels often number sequels ("PIRATES_OF_THE_CARIBBEAN_2") when the real title has a
+    // subtitle ("Pirates of the Caribbean: Dead Man's Chest"). If dropping trailing sequel digits
+    // leaves a unique runtime-matching title starting with that series prefix, pick it.
+    let base = wanted.trim_end_matches(|c: char| c.is_ascii_digit());
+    if base.len() >= 4 && base.len() < wanted.len() {
+        let series = |film: &Known| film.names.iter().any(|n| plain(n).starts_with(base));
+        return only(&series);
+    }
+    None
 }
 
 #[cfg(test)]
@@ -159,12 +237,18 @@ mod tests {
         assert_eq!(chosen(&[film("The Karate Kid", 1)], "KARATE KID, THE"), Some(1));
         assert_eq!(chosen(&[film("S.W.A.T.", 1)], "SWAT"), Some(1), "the A is no small word here");
         assert_eq!(chosen(&[film("The Thing", 1)], "The"), None, "nothing to go by");
+        assert_eq!(
+            chosen(&[film("Pirates of the Caribbean: Dead Man's Chest", 58)], "Pirates Of The Caribbean 2"),
+            Some(58),
+            "sequel number in DVD label matches unique runtime-fitting series entry"
+        );
     }
 
     #[test]
     fn lengths_of_every_cut_and_of_pal_fit() {
         let known = |minutes: &[u32]| Known { minutes: minutes.to_vec(), ..Default::default() };
         assert!(known(&[100]).fits(Duration::from_secs(96 * 60 - 200)), "PAL");
+        assert!(known(&[137]).fits(Duration::from_secs(143 * 60)), "PAL runtime in DB fits NTSC disc");
         assert!(known(&[89, 94]).fits(Duration::from_secs(97 * 60)));
         assert!(!known(&[89]).fits(Duration::from_secs(97 * 60)));
         assert!(!known(&[0]).fits(Duration::from_secs(60)), "an unknown length");

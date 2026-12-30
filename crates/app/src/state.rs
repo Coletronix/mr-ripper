@@ -631,7 +631,7 @@ impl State {
         self.film_key = FilmKey::default();
         for tab in &mut self.tabs {
             if let TabState::Ready { selection, .. } = &mut tab.state
-                && selection.film.as_ref().is_none_or(|film| film.plot.is_empty())
+                && selection.film.as_ref().is_none_or(|film| film.backdrop.is_none())
             {
                 selection.lookup = Lookup::Idle;
             }

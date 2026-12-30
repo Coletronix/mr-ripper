@@ -53,6 +53,26 @@ impl Context<'_> {
     fn reader(&self) -> Arc<Slots> {
         self.resources.reader(self.source())
     }
+    /// Give the drive back without ejecting yet, while post-processing writes the final files.
+    fn release_reader(&self, slot: SlotGuard<'_>) {
+        drop(slot);
+        self.job.set_phase(Phase::Processing);
+    }
+    /// Open the tray once all output files are written, when the user wants that and no other job
+    /// is reading or waiting on the disc.
+    fn eject_if_wanted(&self) {
+        if !self.settings.eject_when_done {
+            return;
+        }
+        let reader = self.reader();
+        if let Some(_slot) = reader.try_acquire()
+            && !reader.is_wanted()
+            && let Source::Drive(path) = self.source()
+            && let Err(error) = crate::watch::set_tray(path, true)
+        {
+            self.job.warn(&format!("The disc was not ejected: {error}"));
+        }
+    }
     /// Give the drive back, and open its tray when the user wants that and no other job needs the disc.
     fn release(&self, slot: SlotGuard<'_>) {
         if self.settings.eject_when_done

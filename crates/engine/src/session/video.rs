@@ -164,7 +164,7 @@ pub fn run(context: &Context<'_>, picks: &[TitlePick], format: VideoFormat) -> R
         } else {
             job.begin_step(write_weight);
             reading.store(false, Ordering::Relaxed);
-            context.release(slot);
+            context.release_reader(slot);
         }
         let written = writer.join().unwrap_or_else(|_| Err(Error::other("writing stopped unexpectedly")));
         let mut failures = read?;
@@ -172,6 +172,9 @@ pub fn run(context: &Context<'_>, picks: &[TitlePick], format: VideoFormat) -> R
         Ok(failures)
     })?;
     describe(context, &titles)?;
+    if failures.is_empty() {
+        context.eject_if_wanted();
+    }
     match failures.len() {
         0 => Ok(()),
         _ if titles.len() == 1 => Err(Error::other(failures.into_iter().next().unwrap_or_default())),
@@ -179,16 +182,52 @@ pub fn run(context: &Context<'_>, picks: &[TitlePick], format: VideoFormat) -> R
     }
 }
 
-/// Adds what Jellyfin shows about the film. The rip is done and good without it, so trouble is only told.
+/// Adds what Jellyfin, Kodi, and Emby show about the film (`movie.nfo` + poster/artwork).
+/// Runs automatically without any login or API key whenever `film_lookup` is enabled.
+/// The rip is already done and valid without it, so lookup errors only emit a warning.
 fn describe(context: &Context<'_>, titles: &[(&TitlePick, &Title)]) -> Result<()> {
     let job = context.job;
-    let (Some(film), Some(database)) = (&job.spec.film, context.settings.film_database()) else { return Ok(()) };
+    let Some(database) = context.settings.film_database() else { return Ok(()) };
     let film_only = titles.len() == 1;
-    let Some((pick, _)) = titles.iter().find(|(_, title)| title.main || film_only) else { return Ok(()) };
+    let main_count = titles.iter().filter(|(_, title)| title.main).count();
+    // Multi-episode TV discs have several main titles; leave single-film metadata for movies.
+    if !film_only && main_count != 1 {
+        return Ok(());
+    }
+    let Some((pick, title)) = titles.iter().find(|(_, title)| title.main || film_only) else { return Ok(()) };
     let file = job.spec.out_dir.join(&pick.file_stem);
     let Some(folder) = file.parent().filter(|folder| folder.is_dir()) else { return Ok(()) };
-    job.send(Event::Step { name: if database.tmdb().is_some() { "Getting the film's details and pictures" } else { "Noting which film it is" }.into() });
-    match crate::library::describe(database.tmdb(), film, folder, &job.cancel) {
+    let flat_stem = (folder == job.spec.out_dir)
+        .then(|| file.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .flatten();
+
+    let film = match &job.spec.film {
+        Some(film) if film.has_details() || film.poster.is_some() => (**film).clone(),
+        Some(film) if film.tmdb > 0 => {
+            job.send(Event::Step { name: "Getting the film's details and poster".into() });
+            database.film(film.tmdb).unwrap_or_else(|_| (**film).clone())
+        }
+        Some(film) => (**film).clone(),
+        None => {
+            job.send(Event::Step { name: "Looking up the film's metadata".into() });
+            let (name, year) = crate::backups::split_year(&job.spec.disc.name);
+            let query = if name.is_empty() { job.spec.disc.label.as_str() } else { name.as_str() };
+            match database.identify(query, &year, title.duration) {
+                Ok((_, Some(found))) => found,
+                Ok((_, None)) => {
+                    job.info("Could not match the film automatically; skipping movie.nfo and poster");
+                    return Ok(());
+                }
+                Err(error) => {
+                    job.warn(&format!("Could not look up film metadata: {error}"));
+                    return Ok(());
+                }
+            }
+        }
+    };
+
+    job.send(Event::Step { name: "Saving the film's details and poster".into() });
+    match crate::library::describe_named(&database, &film, folder, flat_stem.as_deref(), &job.cancel) {
         Ok((written, trouble)) => {
             for path in written {
                 let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());

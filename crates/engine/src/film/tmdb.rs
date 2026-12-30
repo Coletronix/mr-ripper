@@ -128,6 +128,8 @@ impl RawFilm {
             age_rating: american.and_then(|c| c.release_dates.into_iter().map(|r| r.certification).find(|c| !c.is_empty())).unwrap_or_default(),
             collection: self.belongs_to_collection.map(|c| c.name).unwrap_or_default(),
             genres: names(self.genres),
+            directors: Vec::new(),
+            actors: Vec::new(),
             studios: names(self.production_companies),
             countries: names(self.production_countries),
             tags: names(self.keywords.keywords),

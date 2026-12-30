@@ -10,7 +10,7 @@ use mrr_engine::names::with_year;
 /// How many search results are offered.
 const OFFERED: usize = 8;
 
-/// One line under the film's name. Nothing at all unless films are looked up, which is for Jellyfin only.
+/// One line under the film's name when automatic movie metadata lookup is enabled.
 pub fn line(app: &mut App, ui: &mut Ui) {
     let Some(key) = app.state.tab().map(|tab| tab.key) else { return };
     if app.state.settings.film_database().is_none() || !app.state.holds_one_film(key) {
@@ -21,7 +21,17 @@ pub fn line(app: &mut App, ui: &mut Ui) {
     let known = selection.film.as_ref().map(|film| (film, with_year(&film.title, film.year())));
     let (icon, color, text) = match (&known, &selection.lookup) {
         (_, Lookup::Idle | Lookup::Searching) => (None, t().dim, "Finding out which film this is".to_owned()),
-        (Some((film, name)), _) => (Some(icons::CHECK_CIRCLE), t().good, if film.plot.is_empty() { format!("Recognised as {name}") } else { format!("{name}, with details and pictures") }),
+        (Some((film, name)), _) => (
+            Some(icons::CHECK_CIRCLE),
+            t().good,
+            if film.has_details() && film.poster.is_some() {
+                format!("{name}, with details and poster")
+            } else if film.has_details() {
+                format!("{name}, with details")
+            } else {
+                format!("Recognised as {name}")
+            },
+        ),
         (None, Lookup::Failed(reason)) => (Some(icons::WARNING), t().warning, reason.clone()),
         (None, Lookup::Found(found)) if found.is_empty() => (Some(icons::INFO), t().dim, "No film of this name was found. Correct the name above, then search again.".to_owned()),
         (None, Lookup::Found(_)) => (Some(icons::INFO), t().warning, "Which film is this?".to_owned()),
@@ -64,16 +74,27 @@ pub fn line(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// How films are looked up, where their names are chosen.
+/// How films are looked up for Jellyfin, Kodi, and Emby metadata.
 pub fn lookup(app: &mut App, ui: &mut Ui) {
-    kit::section(ui, "Which film it is");
-    kit::switch(ui, &mut app.state.settings.film_lookup, "Look up films on Wikidata", "Free, without an account. Sends only the film's name");
+    kit::section(ui, "Automatic movie metadata (Jellyfin, Kodi, Emby)");
+    kit::switch(
+        ui,
+        &mut app.state.settings.film_lookup,
+        "Fetch movie metadata and poster automatically",
+        "Free, no login or API key needed. Uses Wikidata, Wikipedia, and IMDb public artwork",
+    );
     if !app.state.settings.film_lookup {
         return;
     }
-    kit::dim(ui, "Fills in the film's name and year, and notes its IMDb and TMDB numbers in movie.nfo. Jellyfin then takes it for the right film and gets the description and pictures by itself.");
-    kit::section(ui, "Pictures in the film's folder (optional)");
-    kit::dim(ui, "Jellyfin does not need this. With a free key from The Movie Database (TMDB), the description, poster, background and logo are saved beside the film right away. The name is then sent there instead.");
+    kit::dim(
+        ui,
+        "Fills in the film's name and year and saves movie.nfo (plot, genres, directors, cast, age rating, studios, IMDb/TMDB IDs) plus folder.jpg (poster) beside the ripped movie.",
+    );
+    kit::section(ui, "Extra backdrops and logos from TMDB (optional)");
+    kit::dim(
+        ui,
+        "Not required. If you also want TMDB backdrops and clearlogos saved beside the movie, you can paste a TMDB key below.",
+    );
     ui.add_space(2.0);
     ui.horizontal(|ui| {
         let width = (ui.available_width() - 100.0).min(460.0);

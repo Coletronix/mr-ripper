@@ -159,7 +159,7 @@ pub fn run(context: &Context<'_>, picked: &[u8], album: &Album, format: AudioFor
     }
     job.step_done(11, true);
     job.begin_step(1);
-    context.release(slot);
+    context.release_reader(slot);
 
     job.send(Event::Step { name: format!("Making {} files", format.label()) });
     let next = AtomicUsize::new(0);
@@ -211,6 +211,7 @@ pub fn run(context: &Context<'_>, picked: &[u8], album: &Album, format: AudioFor
         let damaged = report.tracks.iter().filter(|t| t.bad_sectors > 0).count();
         return Err(Error::other(format!("{damaged} tracks have errors that re-reading did not fix; the files were kept. Clean the disc and rip those again.")));
     }
+    context.eject_if_wanted();
     Ok(())
 }
 
