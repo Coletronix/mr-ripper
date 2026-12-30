@@ -211,6 +211,8 @@ pub struct Pgc {
     pub cell_positions: Vec<CellPosition>,
     /// 8-byte DVD VM pre-commands from the PGC command table (empty if absent or malformed).
     pub pre_commands: Vec<[u8; 8]>,
+    /// 8-byte DVD VM post-commands, run after the last cell.
+    pub post_commands: Vec<[u8; 8]>,
     /// 8-byte DVD VM cell commands referenced by `CellPlayback::cell_cmd_nr` (1-based).
     pub cell_commands: Vec<[u8; 8]>,
 }
@@ -600,7 +602,7 @@ fn parse_pgc(data: &[u8], off: usize, fallback_fmt: VideoFormat) -> Result<Pgc> 
     let cell_playback_offset = usize::from(be_u16(data, off + 0xE8)?);
     let cell_position_offset = usize::from(be_u16(data, off + 0xEA)?);
 
-    let (pre_commands, cell_commands) = parse_pgc_commands(data, off, command_table_offset);
+    let [pre_commands, post_commands, cell_commands] = parse_pgc_commands(data, off, command_table_offset);
 
     let program_map = if nr_of_programs > 0 && program_map_offset != 0 {
         let start = off
@@ -692,21 +694,22 @@ fn parse_pgc(data: &[u8], off: usize, fallback_fmt: VideoFormat) -> Result<Pgc> 
         cells,
         cell_positions,
         pre_commands,
+        post_commands,
         cell_commands,
     })
 }
 
-/// Parse the PGC command table (`PGC_CMDT`), extracting pre-commands and cell commands.
+/// Parse the PGC command table (`PGC_CMDT`), extracting pre-, post- and cell commands.
 /// Degrades gracefully to empty lists if a disc carries a truncated/malformed command table.
-fn parse_pgc_commands(data: &[u8], pgc_off: usize, cmd_rel: usize) -> (Vec<[u8; 8]>, Vec<[u8; 8]>) {
+fn parse_pgc_commands(data: &[u8], pgc_off: usize, cmd_rel: usize) -> [Vec<[u8; 8]>; 3] {
     if cmd_rel == 0 {
-        return (Vec::new(), Vec::new());
+        return Default::default();
     }
     let Some(start) = pgc_off.checked_add(cmd_rel) else {
-        return (Vec::new(), Vec::new());
+        return Default::default();
     };
     if start.checked_add(8).is_none_or(|end| end > data.len()) {
-        return (Vec::new(), Vec::new());
+        return Default::default();
     }
     let nr_pre = usize::from(u16::from_be_bytes([data[start], data[start + 1]]));
     let nr_post = usize::from(u16::from_be_bytes([data[start + 2], data[start + 3]]));
@@ -732,11 +735,11 @@ fn parse_pgc_commands(data: &[u8], pgc_off: usize, cmd_rel: usize) -> (Vec<[u8; 
 
     let pre_off = start + 8;
     let pre_commands = read_cmds(pre_off, nr_pre);
-    let cell_off = pre_off
-        .saturating_add(nr_pre.saturating_mul(8))
-        .saturating_add(nr_post.saturating_mul(8));
+    let post_off = pre_off.saturating_add(nr_pre.saturating_mul(8));
+    let post_commands = read_cmds(post_off, nr_post);
+    let cell_off = post_off.saturating_add(nr_post.saturating_mul(8));
     let cell_commands = read_cmds(cell_off, nr_cell);
-    (pre_commands, cell_commands)
+    [pre_commands, post_commands, cell_commands]
 }
 
 /// Decode a 4-byte DVD BCD timestamp (`HH MM SS FF` with frame rate in top 2 bits of `FF`).

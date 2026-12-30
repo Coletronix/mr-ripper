@@ -7,7 +7,7 @@ use crate::mpeg::{
 };
 use crate::reader::VtsVobMap;
 use crate::vobsub::{SubpictureInfo, SubtitleSink};
-use mrr_core::{CancelToken, Error, Event, EventSink, Progress, Result, SECTOR, SectorReader, SpeedEma};
+use mrr_core::{CancelToken, Error, Event, EventSink, LogLevel, Progress, Result, SECTOR, SectorReader, SpeedEma};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,8 @@ pub struct CopyStats {
     pub recovered_sectors: u64,
     pub nav_packs_dropped: u64,
     pub padding_packs: u64,
+    /// Sectors that were read but hold no MPEG pack, such as zeros; they are left out.
+    pub dropped_sectors: u64,
 }
 
 /// One cell in a title's PGC sequence, ready for angle selection and playback.
@@ -60,6 +62,8 @@ pub(crate) struct TitlePlan {
     pub vts_nr: u8,
     pub angles: u8,
     pub all_cells: Vec<PlannedCell>,
+    /// Cells left out because no player reaches them, as `PGC/cell`.
+    pub left_out: Vec<String>,
     pub subpictures: Vec<SubpictureInfo>,
 }
 
@@ -274,6 +278,16 @@ pub(crate) fn copy_title_impl(
 
     if let Some(sub_sink) = subs.as_deref_mut() {
         sub_sink.init(&plan.subpictures)?;
+    }
+
+    if !plan.left_out.is_empty() {
+        sink.send(Event::Log {
+            level: LogLevel::Info,
+            message: format!(
+                "Left out what the disc's own commands always jump over (PGC/cell): {}",
+                plan.left_out.join(", ")
+            ),
+        });
     }
 
     let enabled_substreams: Vec<u8> = plan.subpictures.iter().map(|s| s.substream_id).collect();
@@ -614,7 +628,9 @@ fn process_pack(
     let info = rewrite_pack_timestamps(pack, clock.delta)?;
     if info.scr_base.is_none() {
         // Non-MPEG-2 sector (e.g. all-zero RipGuard/ARccOS dummy sector): drop it rather than
-        // writing raw garbage bytes into the MPEG-2 program stream.
+        // writing raw garbage bytes into the MPEG-2 program stream. It is counted, as an image of
+        // a damaged disc has zeros where sectors could not be read.
+        stats.dropped_sectors += 1;
         return Ok(());
     }
     clock.ensure_initialized_from_data(

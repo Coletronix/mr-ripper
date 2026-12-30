@@ -29,9 +29,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     // Without a clear favourite everything is listed.
     let (main, others) = if main.is_empty() { (others, Vec::new()) } else { (main, others) };
 
-    let lbl = theme::labels();
-    let heading_text = if episodes { &lbl.episodes_heading } else { &lbl.scene_heading };
-    kit::heading(ui, heading_text, 15.0, |ui| {
+    kit::heading(ui, if episodes { "Episodes" } else { "On this disc" }, 15.0, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         for command in [Command::PickNone, Command::PickAll, Command::PickBest] {
             commands::link(app, ui, command);
@@ -39,20 +37,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     });
     ui.spacing_mut().item_spacing.y = 8.0;
     for (index, title) in main.iter().enumerate() {
-        let name = if episodes {
-            format!("Episode {}", index + 1)
-        } else if main.len() == 1 && title.main {
-            lbl.main_film.clone()
-        } else {
-            title.name.clone()
-        };
+        let name = if episodes { format!("Episode {}", index + 1) } else if main.len() == 1 && title.main { "The film".into() } else { title.name.clone() };
         row(app, ui, title, &name);
     }
     if !others.is_empty() {
         let Some(TabState::Ready { selection, .. }) = app.state.tab_mut().map(|t| &mut t.state) else { return };
         let ticked = others.iter().filter(|t| selection.titles.contains(&t.id)).count();
         let label = format!("{} other title{}{}", others.len(), if others.len() == 1 { "" } else { "s" }, if ticked > 0 { format!(", {ticked} ticked") } else { String::new() });
-        if fold(ui, selection.show_others, &label, &lbl.extras_note).clicked() {
+        if fold(ui, selection.show_others, &label, "Extras, trailers and menus").clicked() {
             selection.show_others = !selection.show_others;
         }
         if selection.show_others {

@@ -127,12 +127,13 @@ fn main() -> Result<()> {
         )?;
         eprintln!();
         println!(
-            "Wrote {} bytes ({} sectors read, {} NAV dropped, {} bad, {} recovered) to {}",
+            "Wrote {} bytes ({} sectors read, {} NAV dropped, {} bad, {} recovered, {} without video) to {}",
             stats.bytes_written,
             stats.sectors_read,
             stats.nav_packs_dropped,
             stats.bad_sectors,
             stats.recovered_sectors,
+            stats.dropped_sectors,
             out_path.display()
         );
     }

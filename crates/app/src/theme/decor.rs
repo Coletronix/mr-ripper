@@ -5,7 +5,8 @@
 //!
 //! Pictures are hostile input: each is capped in bytes and pixels before it is decoded, SVG
 //! files are read without fonts and never load anything they link to (files, URLs or embedded
-//! pictures), and an SVG is rendered at most [`MAX_RASTER`] pixels on a side. A theme with no
+//! pictures), and an SVG is rendered at most [`MAX_RASTER`] pixels on a side, by a thread of its
+//! own, so that one that takes long never holds up the window. A theme with no
 //! `decor` draws exactly as before: every hook returns at once.
 
 use super::base64;
@@ -13,9 +14,11 @@ use super::file::ThemeFile;
 use eframe::egui::{self, Color32, ColorImage, Context, Mesh, Painter, Pos2, Rect, TextureId, TextureOptions, Vec2, pos2, vec2};
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::f32::consts::TAU;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Most pictures in one theme, and the largest picture file.
 pub const MAX_IMAGES: usize = 64;
@@ -25,6 +28,9 @@ const MAX_SIDE: u32 = 2048;
 const MAX_PIXELS: u64 = 4 * 1024 * 1024;
 /// Largest side, in pixels, an SVG picture is rendered at.
 pub const MAX_RASTER: f32 = 1024.0;
+/// Most filter steps in one SVG picture, and the largest radius, in pixels, of thickening ones.
+const MAX_FILTERS: usize = 64;
+const MAX_MORPHOLOGY: f32 = 32.0;
 /// Most ornaments, and the largest ornament side (points).
 const MAX_ORNAMENTS: usize = 32;
 const MAX_ORNAMENT: f32 = 160.0;
@@ -120,6 +126,7 @@ impl Picture {
             if !(s.width() >= 1.0 && s.height() >= 1.0 && s.width() <= MAX_SIDE as f32 && s.height() <= MAX_SIDE as f32) {
                 return Err(format!("image {name}: an SVG picture must be 1 to {MAX_SIDE} units on a side"));
             }
+            check_filters(tree.root(), MAX_RASTER / s.width().max(s.height()), &mut 0).map_err(|e| format!("image {name}: {e}"))?;
             return Ok(Picture::Vector(Arc::new(tree)));
         }
         let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
@@ -145,6 +152,40 @@ impl Picture {
             Picture::Vector(tree) => vec2(tree.size().width(), tree.size().height()),
         }
     }
+}
+
+/// Refuses filters that would keep a processor busy for minutes. `scale` is how much larger than
+/// its own units the picture can be drawn.
+fn check_filters(group: &resvg::usvg::Group, scale: f32, count: &mut usize) -> Result<(), String> {
+    use resvg::usvg::filter::Kind;
+    let (sx, sy) = group.abs_transform().get_scale();
+    for primitive in group.filters().iter().flat_map(|f| f.primitives()) {
+        *count += 1;
+        let fine = match primitive.kind() {
+            Kind::Morphology(m) => m.radius_x().get() * sx * scale <= MAX_MORPHOLOGY && m.radius_y().get() * sy * scale <= MAX_MORPHOLOGY,
+            Kind::ConvolveMatrix(m) => m.matrix().columns() * m.matrix().rows() <= 64,
+            Kind::Turbulence(t) => t.num_octaves() <= 8,
+            _ => true,
+        };
+        if !fine || *count > MAX_FILTERS {
+            return Err("its filters take too long to draw; use smaller or fewer ones".into());
+        }
+    }
+    for node in group.children() {
+        let mut result = Ok(());
+        let mut look = |inner: &resvg::usvg::Group| {
+            if result.is_ok() {
+                result = check_filters(inner, scale, count);
+            }
+        };
+        if let resvg::usvg::Node::Group(inner) = node {
+            look(inner);
+        }
+        // Clip paths, masks and patterns.
+        node.subroots(&mut look);
+        result?;
+    }
+    Ok(())
 }
 
 /// Edge widths: one number for all four, or `[left, top, right, bottom]`.
@@ -381,12 +422,68 @@ impl Spec {
 type Key = (String, u32, u32);
 const MAX_TEXTURES: usize = 256;
 const MAX_TILES: f32 = 4096.0;
+/// How long the window waits for a theme's pictures, all together, so that it appears complete.
+const PATIENCE: Duration = Duration::from_millis(400);
+
+#[derive(Default)]
+struct Textures {
+    done: HashMap<Key, Option<(egui::TextureHandle, Vec2)>>,
+    asked: HashSet<Key>,
+}
+
+/// An SVG picture to be drawn at a size.
+struct Drawing {
+    ctx: Context,
+    key: Key,
+    tree: Arc<resvg::usvg::Tree>,
+}
+
+/// Draws SVG pictures in the background, one after the other.
+struct Painting {
+    textures: Mutex<Textures>,
+    changed: Condvar,
+}
+
+impl Painting {
+    fn lock(&self) -> MutexGuard<'_, Textures> {
+        self.textures.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn keep(&self, ctx: &Context, key: Key, image: Option<ColorImage>, natural: Vec2) {
+        let options = TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+        let made = image.map(|image| (ctx.load_texture(format!("theme-{}", key.0), image, options), natural));
+        let mut textures = self.lock();
+        if textures.done.len() >= MAX_TEXTURES {
+            textures.done.clear();
+        }
+        textures.asked.remove(&key);
+        textures.done.insert(key, made);
+        drop(textures);
+        self.changed.notify_all();
+    }
+
+    /// Ends when the theme is no longer used.
+    fn start(self: &Arc<Self>) -> Sender<Drawing> {
+        let (sender, receiver) = channel::<Drawing>();
+        let painting = self.clone();
+        std::thread::spawn(move || {
+            for Drawing { ctx, key, tree } in receiver {
+                let image = rasterize(&tree, key.1, key.2);
+                painting.keep(&ctx, key, image, vec2(tree.size().width(), tree.size().height()));
+                ctx.request_repaint();
+            }
+        });
+        sender
+    }
+}
 
 /// A theme's pictures and where they go.
 pub struct Decor {
     spec: Spec,
     pictures: BTreeMap<String, Picture>,
-    textures: Mutex<HashMap<Key, Option<(egui::TextureHandle, Vec2)>>>,
+    painting: Arc<Painting>,
+    painter: Mutex<Option<Sender<Drawing>>>,
+    patience: Mutex<Duration>,
 }
 
 impl std::fmt::Debug for Decor {
@@ -423,7 +520,8 @@ pub fn resolve(f: &ThemeFile) -> Result<Option<Decor>, String> {
             pictures.insert(name.to_string(), Picture::decode(name, value)?);
         }
     }
-    Ok(Some(Decor { spec, pictures, textures: Mutex::new(HashMap::new()) }))
+    let painting = Arc::new(Painting { textures: Mutex::default(), changed: Condvar::new() });
+    Ok(Some(Decor { spec, pictures, painting, painter: Mutex::default(), patience: Mutex::new(PATIENCE) }))
 }
 
 fn id() -> egui::Id {
@@ -452,35 +550,49 @@ fn step(px: f32) -> u32 {
 }
 
 impl Decor {
+    /// A picture ready to be drawn, about as large as wanted. An SVG that is still being drawn is
+    /// left out, or shown at the size there is.
     fn texture(&self, ctx: &Context, name: &str, want: Vec2) -> Option<(TextureId, Vec2)> {
         let pic = self.pictures.get(name)?;
         let natural = pic.size();
-        let (key, make): (Key, Box<dyn FnOnce() -> Option<ColorImage>>) = match pic {
-            Picture::Raster(img) => {
-                let img = img.clone();
-                ((name.to_string(), 0, 0), Box::new(move || Some((*img).clone())))
+        let found = |made: &Option<(egui::TextureHandle, Vec2)>| made.as_ref().map(|(h, n)| (h.id(), *n));
+        let tree = match pic {
+            Picture::Raster(image) => {
+                let key = (name.to_owned(), 0, 0);
+                if !self.painting.lock().done.contains_key(&key) {
+                    self.painting.keep(ctx, key.clone(), Some((**image).clone()), natural);
+                }
+                return self.painting.lock().done.get(&key).and_then(found);
             }
-            Picture::Vector(tree) => {
-                let target = if want.x > 0.0 && want.y > 0.0 { want } else { natural };
-                let ppp = ctx.pixels_per_point();
-                let long = (target.x.max(target.y) * ppp).max(1.0);
-                let px = step(long) as f32;
-                let k = px / natural.x.max(natural.y);
-                let (w, h) = ((natural.x * k).round().max(1.0) as u32, (natural.y * k).round().max(1.0) as u32);
-                let tree = tree.clone();
-                ((name.to_string(), w, h), Box::new(move || rasterize(&tree, w, h)))
-            }
+            Picture::Vector(tree) => tree,
         };
-        let mut cache = self.textures.lock().unwrap_or_else(PoisonError::into_inner);
-        if !cache.contains_key(&key) {
-            if cache.len() >= MAX_TEXTURES {
-                cache.clear();
-            }
-            let options = TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
-            let made = make().map(|img| (ctx.load_texture(format!("theme-{name}"), img, options), natural));
-            cache.insert(key.clone(), made);
+        let target = if want.x > 0.0 && want.y > 0.0 { want } else { natural };
+        let long = (target.x.max(target.y) * ctx.pixels_per_point()).max(1.0);
+        let k = step(long) as f32 / natural.x.max(natural.y);
+        let key = (name.to_owned(), (natural.x * k).round().max(1.0) as u32, (natural.y * k).round().max(1.0) as u32);
+
+        let mut textures = self.painting.lock();
+        if let Some(made) = textures.done.get(&key) {
+            return found(made);
         }
-        cache.get(&key).and_then(|t| t.as_ref().map(|(h, n)| (h.id(), *n)))
+        if textures.asked.insert(key.clone()) {
+            let mut painter = self.painter.lock().unwrap_or_else(PoisonError::into_inner);
+            let drawing = Drawing { ctx: ctx.clone(), key: key.clone(), tree: tree.clone() };
+            // Without a painter, as after a picture that broke it, this one stays out.
+            painter.get_or_insert_with(|| self.painting.start()).send(drawing).ok();
+        }
+        let other = textures.done.iter().filter(|(k, made)| k.0 == name && made.is_some()).max_by_key(|(k, _)| k.1);
+        if let Some((_, made)) = other {
+            return found(made);
+        }
+        let mut patience = self.patience.lock().unwrap_or_else(PoisonError::into_inner);
+        let began = Instant::now();
+        while !textures.done.contains_key(&key) && began.elapsed() < *patience {
+            let left = patience.saturating_sub(began.elapsed());
+            textures = self.painting.changed.wait_timeout(textures, left).unwrap_or_else(PoisonError::into_inner).0;
+        }
+        *patience = patience.saturating_sub(began.elapsed());
+        textures.done.get(&key).and_then(found)
     }
 
     fn frame(&self, p: &Painter, f: &Frame, rect: Rect) {
@@ -828,6 +940,36 @@ mod tests {
             panic!("not a vector");
         };
         assert!(!tree.root().has_children());
+    }
+
+    #[test]
+    fn slow_filters_are_refused() {
+        let svg = |radius: u32, scale: u32| format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024"><filter id="f"><feMorphology operator="dilate" radius="{radius}"/></filter><g transform="scale({scale})"><rect width="9" height="9" filter="url(#f)"/></g></svg>"#);
+        let decode = |svg: String| Picture::decode("f", &data_url("f.svg", svg.as_bytes()).unwrap()).map(|_| ());
+        assert_eq!(decode(svg(4, 1)), Ok(()));
+        assert!(decode(svg(200, 1)).unwrap_err().contains("too long"));
+        assert!(decode(svg(4, 50)).unwrap_err().contains("too long"));
+    }
+
+    #[test]
+    fn pictures_are_drawn_beside_the_window() {
+        let ctx = Context::default();
+        let d = resolve(&theme(r#"{"window":{"image":"dot","slice":3}}"#, &[("dot", DOT)])).unwrap().unwrap();
+        // Out of patience: nothing yet, and no waiting for it.
+        *d.patience.lock().unwrap() = Duration::ZERO;
+        let busy = d.painting.lock();
+        assert!(busy.done.is_empty());
+        drop(busy);
+        d.texture(&ctx, "dot", vec2(8.0, 8.0));
+        let mut textures = d.painting.lock();
+        while textures.done.is_empty() {
+            textures = d.painting.changed.wait_timeout(textures, Duration::from_secs(10)).unwrap().0;
+        }
+        drop(textures);
+        let (small, _) = d.texture(&ctx, "dot", vec2(8.0, 8.0)).unwrap();
+        // While a larger one is drawn, the one there is stays.
+        let (other, _) = d.texture(&ctx, "dot", vec2(900.0, 900.0)).unwrap();
+        assert!(other == small || d.painting.lock().done.len() == 2);
     }
 
     #[test]

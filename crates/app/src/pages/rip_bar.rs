@@ -118,28 +118,19 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
             }
         }
     });
-    let lbl = theme::labels();
     let label = match (cd, game, count) {
-        (_, _, _) if data => lbl.pull_disc_iso.clone(),
-        (_, true, _) => lbl.rip_game.clone(),
-        (_, _, 0) => lbl.nothing_ticked.clone(),
+        _ if data => "Pull disc ISO".to_owned(),
+        (_, true, _) => "Rip the game".to_owned(),
+        (_, _, 0) => "Nothing ticked".to_owned(),
         (true, _, n) => format!("Rip {n} track{}", if n == 1 { "" } else { "s" }),
-        (false, _, _) if film => lbl.rip_film.clone(),
+        (false, _, _) if film => "Rip the film".to_owned(),
         (false, _, n) => format!("Rip {n} title{}", if n == 1 { "" } else { "s" }),
     };
     // Pressing twice would only make a second copy.
     let running = spec.as_ref().is_some_and(|spec| {
         app.state.queue.jobs().iter().any(|job| job.spec.source == spec.source && job.spec.work == spec.work && job.spec.out_dir == spec.out_dir && !job.state().phase.is_over())
     });
-    let label = if running {
-        if data {
-            "Pulling ISO".to_owned()
-        } else {
-            lbl.being_ripped.clone()
-        }
-    } else {
-        label
-    };
+    let label = if running { if data { "Pulling ISO" } else { "Being ripped" }.to_owned() } else { label };
     let ready = spec.is_some() && readable && !running;
     // Under the main button: pull a raw ISO or back up the whole disc.
     let other = !cd && !data && app.state.tab().is_some_and(|tab| tab.is_drive());
@@ -149,8 +140,8 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
         if data { Command::PullIso.run(app) } else { Command::Rip.run(app) }
     }
     if other {
-        let iso_label = if app.state.is_pulling_iso() { "Pulling ISO" } else { &lbl.pull_iso_short };
-        let backup_label = if app.state.is_backing_up() { "Backing up" } else { &lbl.backup_short };
+        let iso_label = if app.state.is_pulling_iso() { "Pulling ISO" } else { "Pull ISO" };
+        let backup_label = if app.state.is_backing_up() { "Backing up" } else { "Back up" };
         let spot = Rect::from_min_size(pos2(place.left(), place.bottom() + 4.0), vec2(button_width, 26.0));
         let mut under = ui.new_child(UiBuilder::new().max_rect(spot).layout(Layout::left_to_right(Align::Center)).id_salt("back up"));
         under.spacing_mut().item_spacing.x = 8.0;

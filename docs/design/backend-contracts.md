@@ -51,6 +51,9 @@ Opening must work with O_NONBLOCK and an empty tray. SCSI encoding/decoding is s
 `copy_title` writes one MPEG program stream with a continuous clock: cells are read in PGC order for the chosen angle, and
 SCR/PTS/DTS are rewritten so every cell starts where the last one ended (use the NAV pack's VOBU start and end PTM). NAV packs
 are dropped. A bad sector is retried, then replaced by a padding pack and reported through `Event::SectorIssue`.
+A sector that is read but holds no MPEG pack (zeros) is left out and counted in `CopyStats::dropped_sectors`. Cells are left
+out only when no player can reach them: not from the PGC's start, any chapter of any title, or a post-command, whatever the
+conditions; the log names them.
 `SubtitleSink` gets each subpicture stream so that the crate's `VobSubWriter` can write `.idx` + `.sub` (palette from the
 PGC, size, language, and timestamps on the new clock).
 

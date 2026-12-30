@@ -1,10 +1,9 @@
-//! Colours, shapes, sizes, fonts and optional UI labels. Everything drawn asks for a token here,
+//! Colours, shapes, sizes and fonts. Everything drawn asks for a token here,
 //! so a theme is one JSON file (`file.rs`, documented in `docs/themes.md`).
 //!
 //! Built-in themes live in `crates/app/themes/` and are embedded at build time. Users can add
 //! their own `.json` or `.zip` themes in Settings (stored in `<config_dir>/themes/`), extending
-//! any built-in or user theme. Themes never change Mr. Ripper's standard UI naming scheme unless
-//! the user explicitly turns on "Use theme's custom labels" in Settings.
+//! any built-in or user theme.
 
 pub mod base64;
 pub mod decor;
@@ -13,8 +12,8 @@ pub mod library;
 
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Shadow, Stroke, vec2};
 use serde::{Deserialize, Serialize};
-use std::cell::{Cell, RefCell};
-use std::sync::{Arc, OnceLock};
+use std::cell::Cell;
+use std::sync::Arc;
 
 /// A colour token: one colour, or a fixed-length list of them.
 pub trait Slots {
@@ -79,57 +78,6 @@ macro_rules! tokens {
                     $( stringify!($color) => Some(self.$color.slots_mut()), )*
                     _ => None,
                 }
-            }
-        }
-    };
-}
-
-/// Declares [`Labels`] with its standard Mr. Ripper defaults and the table of label keys a theme
-/// file may optionally override (applied only when the user enables "Use theme's custom labels").
-macro_rules! labels {
-    (
-        $(
-            $(#[doc = $doc:literal])*
-            $key:ident = $default:literal,
-        )*
-    ) => {
-        #[derive(Debug, Clone, PartialEq, Eq)]
-        pub struct Labels {
-            $( $(#[doc = $doc])* pub $key: String, )*
-        }
-
-        /// Every optional UI label key: `(key, standard default, description)`.
-        pub const LABEL_KEYS: &[(&str, &str, &str)] =
-            &[$( (stringify!($key), $default, concat!($($doc),*)) ),*];
-
-        impl Labels {
-            /// Mr. Ripper's standard naming scheme.
-            pub fn standard() -> Self {
-                Self {
-                    $( $key: $default.to_owned(), )*
-                }
-            }
-
-            /// Sets one label key, returning `false` if the key is unknown.
-            pub fn set(&mut self, key: &str, value: String) -> bool {
-                match key {
-                    $( stringify!($key) => { self.$key = value; true } )*
-                    _ => false,
-                }
-            }
-
-            #[allow(dead_code)]
-            pub fn get(&self, key: &str) -> Option<&str> {
-                match key {
-                    $( stringify!($key) => Some(&self.$key), )*
-                    _ => None,
-                }
-            }
-        }
-
-        impl Default for Labels {
-            fn default() -> Self {
-                Self::standard()
             }
         }
     };
@@ -231,89 +179,6 @@ tokens! {
     }
 }
 
-labels! {
-    /// Application title in the sidebar header (and decorated top bar when present).
-    app_title = "Mr. Ripper",
-    /// Sidebar heading for optical drives.
-    drives = "Drives",
-    /// Sidebar heading for disc images and folders opened from disk.
-    opened_from_disk = "Opened from disk",
-    /// Sidebar message when no optical drive is connected.
-    no_drive_connected = "No drive is connected",
-    /// Sidebar and page heading for the rip queue.
-    rips = "Rips",
-    /// Sidebar and page heading for disc backups.
-    backups = "Backups",
-    /// Sidebar and page heading for application settings.
-    settings = "Settings",
-    /// Sidebar status for an empty drive with its tray open.
-    tray_open = "Tray is open",
-    /// Sidebar status for an empty drive with its tray closed.
-    no_disc = "No disc",
-    /// Sidebar status while scanning a disc.
-    reading_disc = "Reading the disc…",
-    /// Sidebar status when scanning failed.
-    read_failed = "Could not be read",
-    /// Prefix before percentage in the sidebar while ripping (e.g. "Ripping, 54%").
-    ripping_verb = "Ripping",
-    /// Disc page heading when the drive tray is open.
-    empty_tray_heading = "The tray is open",
-    /// Disc page heading when no disc is inserted.
-    empty_disc_heading = "Put a disc in",
-    /// Disc page explanatory text when no disc is inserted.
-    empty_copy = "DVD, Blu-ray, 4K Ultra HD, audio CD or ROM game disc. It is read by itself, nothing is copied until you say so.",
-    /// Disc page heading while scanning a disc.
-    scanning_heading = "Reading the disc",
-    /// Disc page heading when a disc could not be read.
-    failed_heading = "This disc could not be read",
-    /// Heading above film titles on a disc.
-    scene_heading = "On this disc",
-    /// Heading above TV episodes on a disc.
-    episodes_heading = "Episodes",
-    /// Row label for a disc's single main feature film.
-    main_film = "The film",
-    /// Note beside the collapsible extra titles row.
-    extras_note = "Extras, trailers and menus",
-    /// Primary rip button label when ripping the main film.
-    rip_film = "Rip the film",
-    /// Primary rip button label when ripping a game disc.
-    rip_game = "Rip the game",
-    /// Primary rip button label when pulling a data disc ISO.
-    pull_disc_iso = "Pull disc ISO",
-    /// Primary rip button label when nothing is selected.
-    nothing_ticked = "Nothing ticked",
-    /// Primary rip button label when the current selection is already ripping.
-    being_ripped = "Being ripped",
-    /// Secondary link under the primary button to pull an ISO.
-    pull_iso_short = "Pull ISO",
-    /// Secondary link under the primary button to back up the whole disc.
-    backup_short = "Back up",
-    /// Cancel button label while scanning or ripping.
-    stop = "Stop",
-    /// Status text while a queued job waits for the drive.
-    waiting_drive = "Waiting for the drive",
-    /// Optional speed tier label below 3 MB/s (empty disables speed tier suffix).
-    speed_tier_1 = "",
-    /// Optional speed tier label from 3 to 10 MB/s.
-    speed_tier_2 = "",
-    /// Optional speed tier label from 10 to 25 MB/s.
-    speed_tier_3 = "",
-    /// Optional speed tier label at or above 25 MB/s.
-    speed_tier_4 = "",
-    /// Empty-state heading on the Rips page.
-    rips_empty_heading = "Nothing has been ripped yet",
-    /// Empty-state body copy on the Rips page.
-    rips_empty_copy = "Pick a disc on the left and press Rip. Several can wait here; each drive works through its own.",
-    /// Empty-state link on the Rips page back to the disc view.
-    rips_empty_link = "Go to the disc",
-    /// Subtitle on the Backups page.
-    backups_subtitle = "Copies of whole discs. Rip from them whenever you like, without the disc.",
-    /// Empty-state heading on the Backups page.
-    backups_empty_heading = "No backups yet",
-    /// Optional extra tagline shown in Settings > About (empty hides it).
-    about_tagline = "",
-}
-
 pub const ACCENTS: &[(&str, u32)] =
     &[("Orange", 0xf26a21), ("Amber", 0xdba63c), ("Green", 0x3fae6a), ("Teal", 0x2bb6a8), ("Blue", 0x4a8df0), ("Violet", 0x9a7dfa), ("Rose", 0xe0527f)];
 
@@ -321,25 +186,13 @@ const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-fn standard_labels() -> Arc<Labels> {
-    static STANDARD: OnceLock<Arc<Labels>> = OnceLock::new();
-    STANDARD.get_or_init(|| Arc::new(Labels::standard())).clone()
-}
-
 thread_local! {
     static CURRENT: Cell<Option<Tokens>> = const { Cell::new(None) };
-    static CURRENT_LABELS: RefCell<Option<Arc<Labels>>> = const { RefCell::new(None) };
 }
 
 /// The palette of the frame being drawn.
 pub fn t() -> Tokens {
     CURRENT.get().unwrap_or_else(library::default_tokens)
-}
-
-/// The UI labels of the frame being drawn (standard Mr. Ripper labels unless the user opted in
-/// to custom theme labels).
-pub fn labels() -> Arc<Labels> {
-    CURRENT_LABELS.with(|cell| cell.borrow().clone()).unwrap_or_else(standard_labels)
 }
 
 pub fn mix(a: Color32, b: Color32, amount: f32) -> Color32 {
@@ -419,10 +272,8 @@ pub fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-pub fn apply(ctx: &egui::Context, tokens: Tokens, theme_labels: Arc<Labels>, theme_decor: Option<Arc<decor::Decor>>, use_theme_labels: bool) {
+pub fn apply(ctx: &egui::Context, tokens: Tokens, theme_decor: Option<Arc<decor::Decor>>) {
     CURRENT.set(Some(tokens));
-    let active_labels = if use_theme_labels { theme_labels } else { standard_labels() };
-    CURRENT_LABELS.with(|cell| *cell.borrow_mut() = Some(active_labels));
     decor::install(ctx, theme_decor);
 
     ctx.set_theme(if tokens.dark { egui::Theme::Dark } else { egui::Theme::Light });
@@ -517,34 +368,5 @@ mod tests {
             assert!(seen.insert(*key), "colour key `{key}` twice");
             assert!(docs.contains(&format!("`{key}`")), "docs/themes.md does not list colour `{key}`");
         }
-        let mut seen_labels = std::collections::BTreeSet::new();
-        for (key, ..) in LABEL_KEYS {
-            assert!(seen_labels.insert(*key), "label key `{key}` twice");
-            assert!(docs.contains(&format!("`{key}`")), "docs/themes.md does not list label `{key}`");
-        }
-    }
-
-    #[test]
-    fn mr_dvd_labels_are_all_known_and_opt_in() {
-        let f = file::parse(include_str!("../../themes/mr-dvd/mr-dvd.json")).unwrap();
-        assert!(f.unknown_labels().is_empty(), "unknown labels in mr-dvd.json: {:?}", f.unknown_labels());
-        let tokens = library::builtin("mr-dvd").unwrap();
-        let theme_labels = Arc::new(library::builtin_labels("mr-dvd").unwrap());
-        let ctx = egui::Context::default();
-
-        // With use_theme_labels = false (default), standard Mr. Ripper naming is preserved.
-        apply(&ctx, tokens, theme_labels.clone(), None, false);
-        assert!(t().bevel);
-        assert_eq!(labels().scene_heading, "On this disc");
-        assert_eq!(labels().main_film, "The film");
-        assert_eq!(labels().extras_note, "Extras, trailers and menus");
-        assert_eq!(labels().app_title, "Mr. Ripper");
-
-        // With use_theme_labels = true, the theme's custom labels activate.
-        apply(&ctx, tokens, theme_labels, None, true);
-        assert_eq!(labels().scene_heading, "SCENE SELECTIONS");
-        assert_eq!(labels().main_film, "PLAY");
-        assert_eq!(labels().extras_note, "SPECIAL FEATURES");
-        assert_eq!(labels().app_title, "MR. DVD");
     }
 }

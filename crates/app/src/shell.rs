@@ -96,7 +96,6 @@ fn label(ui: &mut Ui, text: &str) {
 
 pub fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect) {
     let tokens = t();
-    let lbl = theme::labels();
     let bevel = tokens.bevel;
     ui.painter().rect_filled(rect, 0, tokens.side);
     theme::decor::sidebar(ui.painter(), rect);
@@ -121,7 +120,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect) {
         ui.painter().circle_stroke(badge.center(), 7.6, Stroke::new(2.0, tokens.on_accent));
         ui.painter().circle_filled(badge.center(), 2.4, tokens.on_accent);
     }
-    ui.painter().text(pos2(badge.right() + 10.0, badge.center().y), Align2::LEFT_CENTER, &lbl.app_title, theme::semibold(15.0), tokens.text);
+    ui.painter().text(pos2(badge.right() + 10.0, badge.center().y), Align2::LEFT_CENTER, "Mr. Ripper", theme::semibold(15.0), tokens.text);
 
     let inner = Rect::from_min_max(rect.min + vec2(10.0, 52.0), rect.max - vec2(11.0, 10.0));
     let bottom = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 122.0), inner.max);
@@ -132,34 +131,33 @@ pub fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect) {
     let mut ui = ui.new_child(UiBuilder::new().max_rect(bottom).id_salt("places"));
     ui.spacing_mut().item_spacing.y = 2.0;
     let running = app.state.queue.active();
-    let rips = Item { icon: icons::STACK, progress: None, title: &lbl.rips, note: "", selected: app.place == Place::Rips, badge: (running > 0).then_some(running), reserve: 30.0 };
+    let rips = Item { icon: icons::STACK, progress: None, title: "Rips", note: "", selected: app.place == Place::Rips, badge: (running > 0).then_some(running), reserve: 30.0 };
     if item(&mut ui, "rips", &rips).clicked() {
         Command::Rips.run(app);
     }
-    let backups = Item { icon: icons::ARCHIVE, progress: None, title: &lbl.backups, note: "", selected: app.place == Place::Backups, badge: None, reserve: 0.0 };
+    let backups = Item { icon: icons::ARCHIVE, progress: None, title: "Backups", note: "", selected: app.place == Place::Backups, badge: None, reserve: 0.0 };
     if item(&mut ui, "backups", &backups).clicked() {
         Command::Backups.run(app);
     }
-    let settings = Item { icon: icons::GEAR, progress: None, title: &lbl.settings, note: "", selected: app.place == Place::Settings, badge: None, reserve: 0.0 };
+    let settings = Item { icon: icons::GEAR, progress: None, title: "Settings", note: "", selected: app.place == Place::Settings, badge: None, reserve: 0.0 };
     if item(&mut ui, "settings", &settings).clicked() {
         Command::Settings.run(app);
     }
 }
 
 fn sources(app: &mut App, ui: &mut Ui) {
-    let lbl = theme::labels();
     ui.spacing_mut().item_spacing.y = 2.0;
     let jobs = app.state.queue.jobs();
     let mut close = None;
     for drives in [true, false] {
         let indices: Vec<usize> = (0..app.state.tabs.len()).filter(|&i| app.state.tabs[i].is_drive() == drives).collect();
         if !indices.is_empty() || drives {
-            label(ui, if drives { &lbl.drives } else { &lbl.opened_from_disk });
+            label(ui, if drives { "Drives" } else { "Opened from disk" });
         }
         if indices.is_empty() && drives {
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
-                kit::dim(ui, &lbl.no_drive_connected);
+                kit::dim(ui, "No drive is connected");
             });
         }
         for index in indices {
@@ -168,18 +166,14 @@ fn sources(app: &mut App, ui: &mut Ui) {
                 TabState::Ready { scan, .. } => {
                     (if scan.disc.kind == DiscKind::AudioCd { icons::VINYL } else { icons::DISC }, tab.title(), scan.disc.kind.label().to_owned())
                 }
-                TabState::Scanning { .. } => (icons::HOURGLASS, lbl.reading_disc.clone(), tab.label.clone()),
-                TabState::Failed { .. } => (icons::WARNING, lbl.read_failed.clone(), tab.label.clone()),
-                TabState::Empty { tray_open } => (
-                    icons::DRIVE,
-                    if *tray_open { lbl.tray_open.clone() } else { lbl.no_disc.clone() },
-                    tab.label.clone(),
-                ),
+                TabState::Scanning { .. } => (icons::HOURGLASS, "Reading the disc…".to_owned(), tab.label.clone()),
+                TabState::Failed { .. } => (icons::WARNING, "Could not be read".to_owned(), tab.label.clone()),
+                TabState::Empty { tray_open } => (icons::DRIVE, if *tray_open { "Tray is open" } else { "No disc" }.to_owned(), tab.label.clone()),
             };
             let job = jobs.iter().find(|job| job.spec.source == tab.source && !job.state().phase.is_over());
             let progress = job.map(|job| job.state().fraction());
             let note = match progress {
-                Some(fraction) => format!("{}, {:.0}%", lbl.ripping_verb, fraction * 100.0),
+                Some(fraction) => format!("Ripping, {:.0}%", fraction * 100.0),
                 None => note,
             };
             let row = Item { icon, progress, title: &title, note: &note, selected: app.place == Place::Disc && index == app.state.active, badge: None, reserve: 30.0 };
@@ -240,11 +234,11 @@ pub fn top_strip(_app: &App, ui: &mut Ui, rect: Rect) {
     if decorated {
         // Stamped industrial title centered across the decorated hardware top bar.
         let tokens = t();
-        let title = theme::labels().app_title.to_uppercase();
+        let title = "MR. RIPPER";
         let font = theme::semibold(19.0);
         let center = pos2(rect.center().x - 24.0, rect.center().y);
-        ui.painter().text(center + vec2(0.0, 1.0), Align2::CENTER_CENTER, &title, font.clone(), Color32::from_white_alpha(65));
-        ui.painter().text(center, Align2::CENTER_CENTER, &title, font, tokens.chrome_ink);
+        ui.painter().text(center + vec2(0.0, 1.0), Align2::CENTER_CENTER, title, font.clone(), Color32::from_white_alpha(65));
+        ui.painter().text(center, Align2::CENTER_CENTER, title, font, tokens.chrome_ink);
     }
     if cfg!(target_os = "macos") {
         return;

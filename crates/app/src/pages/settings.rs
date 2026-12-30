@@ -40,7 +40,7 @@ impl Page {
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     column(ui, "settings", 680.0, |ui| {
-        kit::heading(ui, &theme::labels().settings, 22.0, |_| {});
+        kit::heading(ui, "Settings", 22.0, |_| {});
         ui.add_space(4.0);
         segmented(ui, &mut app.settings_page, &PAGES);
         ui.add_space(8.0);
@@ -207,12 +207,6 @@ fn appearance(app: &mut App, ui: &mut Ui) {
     if switch(ui, &mut system, "Follow the system", "Light by day and dark by night, if your desktop does that").changed() {
         app.looks.theme = if system { "system" } else if tokens.dark { "dark" } else { "light" }.into();
     }
-    switch(
-        ui,
-        &mut app.looks.theme_labels,
-        "Use theme's custom labels",
-        "Let themes rename buttons and sections (for example Mr. DVD's “MR. DVD” and “SCENE SELECTIONS”). Off keeps Mr. Ripper's standard names.",
-    );
     ui.add_space(4.0);
     let themes = theme::library::list();
     let width = (ui.available_width() - 20.0) / 3.0;
@@ -431,10 +425,6 @@ fn line(ui: &mut Ui, name: &str, what: &str, found: bool, needed: bool, place: O
 fn about(ui: &mut Ui) {
     ui.add_space(6.0);
     ui.label(egui::RichText::new(format!("Mr. Ripper {}", env!("CARGO_PKG_VERSION"))).font(theme::semibold(15.0)));
-    let tagline = &theme::labels().about_tagline;
-    if !tagline.is_empty() {
-        ui.label(egui::RichText::new(tagline).size(12.5).color(t().accent_ink));
-    }
     ui.label("Copies the CDs, DVDs, Blu-rays and 4K discs you own to files you can keep.");
     ui.add_space(6.0);
     dim(ui, "Copying protected discs is not allowed everywhere, even for yourself. Check the law where you live.");

@@ -27,14 +27,11 @@ pub struct Looks {
     pub theme: String,
     pub accent: Option<u32>,
     pub zoom: f32,
-    /// Allow themes to replace UI labels with their own wording. Off by default so the standard
-    /// Mr. Ripper naming scheme never changes unless the user asks for it.
-    pub theme_labels: bool,
 }
 
 impl Default for Looks {
     fn default() -> Self {
-        Self { theme: "system".into(), accent: None, zoom: 1.0, theme_labels: false }
+        Self { theme: "system".into(), accent: None, zoom: 1.0 }
     }
 }
 
@@ -68,7 +65,7 @@ pub struct App {
     shot: Option<PathBuf>,
     shot_after: f64,
     shot_sent: bool,
-    applied: Option<(u64, String, theme::Tokens, bool)>,
+    applied: Option<(u64, String, theme::Tokens)>,
     warned_theme: Option<(u64, String)>,
 }
 
@@ -108,9 +105,6 @@ impl App {
                 looks.theme = theme_arg;
             }
         }
-        if args.theme_labels {
-            looks.theme_labels = true;
-        }
         if args.accent.is_some() {
             looks.accent = args.accent;
         }
@@ -149,34 +143,24 @@ impl App {
             id => theme::library::canonical(id),
         };
         let generation = theme::library::generation();
-        let (effective_id, base_tokens, labels, decor) = match (
-            theme::library::tokens(requested),
-            theme::library::labels(requested),
-            theme::library::decor(requested),
-        ) {
-            (Ok(tokens), Ok(labels), Ok(decor)) => (requested, tokens, labels, decor),
-            (Err(err), _, _) | (_, Err(err), _) | (_, _, Err(err)) => {
+        let (effective_id, base_tokens, decor) = match (theme::library::tokens(requested), theme::library::decor(requested)) {
+            (Ok(tokens), Ok(decor)) => (requested, tokens, decor),
+            (Err(err), _) | (_, Err(err)) => {
                 let key = (generation, requested.to_owned());
                 if self.warned_theme.as_ref() != Some(&key) {
                     self.warned_theme = Some(key);
                     self.state.toast(mrr_core::LogLevel::Warning, format!("Theme “{requested}” could not be used ({err}); using Dark."));
                 }
-                (
-                    theme::library::DEFAULT,
-                    theme::library::default_tokens(),
-                    std::sync::Arc::new(theme::Labels::standard()),
-                    None,
-                )
+                (theme::library::DEFAULT, theme::library::default_tokens(), None)
             }
         };
         let tokens = theme::with_accent(base_tokens, self.looks.accent);
-        let use_labels = self.looks.theme_labels;
-        let same = self.applied.as_ref().is_some_and(|(prev_gen, prev_id, prev_tokens, prev_labels)| {
-            *prev_gen == generation && prev_id == effective_id && *prev_tokens == tokens && *prev_labels == use_labels
+        let same = self.applied.as_ref().is_some_and(|(prev_gen, prev_id, prev_tokens)| {
+            *prev_gen == generation && prev_id == effective_id && *prev_tokens == tokens
         });
         if !same {
-            theme::apply(ctx, tokens, labels, decor, use_labels);
-            self.applied = Some((generation, effective_id.to_owned(), tokens, use_labels));
+            theme::apply(ctx, tokens, decor);
+            self.applied = Some((generation, effective_id.to_owned(), tokens));
         }
         if (ctx.zoom_factor() - self.looks.zoom).abs() > 0.001 {
             ctx.set_zoom_factor(self.looks.zoom);
@@ -259,12 +243,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn looks_preserves_naming_scheme_by_default_and_reads_legacy_config() {
-        assert!(!Looks::default().theme_labels);
-        let legacy: Looks = serde_json::from_str(r#"{"theme":"spaceballs","accent":null,"zoom":1.0}"#).unwrap();
-        assert_eq!(legacy.theme, "spaceballs");
-        assert!(!legacy.theme_labels, "existing window.json must default theme_labels to false");
-        let opted_in: Looks = serde_json::from_str(r#"{"theme":"spaceballs","theme_labels":true}"#).unwrap();
-        assert!(opted_in.theme_labels);
+    fn an_older_window_file_is_read() {
+        let looks: Looks = serde_json::from_str(r#"{"theme":"vinyl","accent":null,"theme_labels":true}"#).unwrap();
+        assert_eq!((looks.theme.as_str(), looks.zoom), ("vinyl", 1.0));
     }
 }

@@ -5,13 +5,9 @@ theme file. The seven built-in themes (`Dark`, `Light`, `Midnight`, `Vinyl`, `Fj
 `Mr. DVD`) are JSON files in [`crates/app/themes/`](../crates/app/themes/), and anyone can add
 their own: a theme is one small `.json` file you can share, or several packed in a `.zip`. A theme
 can also include pictures — frames, monitor bezels, backgrounds, ornaments and disc art
-([Pictures](#pictures)) — and optional UI label overrides ([Custom Labels](#custom-labels)).
+([Pictures](#pictures)).
 
-> **Naming scheme safety:** Switching themes or importing a custom theme **never** changes your
-> file-naming templates (**Settings → File names**), and by default **never** changes Mr. Ripper's
-> standard UI labels (`Drives`, `Rips`, `Backups`, `Settings`, `Rip the film`, etc.). Turn on
-> **Settings → General → Use theme's custom labels** only if you want a theme (such as `Mr. DVD`)
-> to substitute its own wording.
+Themes change how Mr. Ripper looks, never its wording or how your files are named.
 
 ## Using themes
 
@@ -59,7 +55,7 @@ can also include pictures — frames, monitor bezels, backgrounds, ornaments and
 
 2. **Install or live-edit it.** Press **Import Theme…** in **Settings → General**, or drop the
    `.json` file into the themes folder (**Open Folder**) and press **Reload** after edits.
-   Importing a theme with the same `id` replaces the previous copy.
+   Importing a theme with the same `id` replaces the previous copy; no other file is touched.
 
 3. **Add pictures (optional).** Put your `.json` file and its PNG, JPEG, WebP or SVG pictures in a
    folder, reference them under `decor`, zip the folder's contents (`zip -r my-theme.zip .`), and
@@ -71,7 +67,7 @@ can also include pictures — frames, monitor bezels, backgrounds, ornaments and
 
    ```sh
    mr-ripper --demo --theme path/to/my-theme.json --shot preview.png
-   mr-ripper --demo --theme mr-dvd --theme-labels --shot mr-dvd.png
+   mr-ripper --demo --theme mr-dvd --shot mr-dvd.png
    ```
 
 Two complete SVG-decorated examples ship in the repository: the built-in 1980s CRT hardware theme
@@ -89,10 +85,9 @@ Two complete SVG-decorated examples ship in the repository: the built-in 1980s C
 | `description`, `author` | Optional metadata shown in the theme card tooltip. |
 | `dark` | `true` for light ink on dark surfaces, `false` for light themes. |
 | `shape` | `bevel` (classic 3-D hardware bevels, rocker switches and segmented LED progress bar), `radius`, `panel_radius`, `window_radius`, `menu_radius`, `control_height`, `window_shadow`, `popup_shadow` (shadows use `{"offset": [x, y], "blur": n, "spread": n}`). |
-| `spacing` | `item` (`[x, y]`), `button_padding` (`[x, y]`), `menu_margin`. |
+| `spacing` | `item` (`[x, y]`), `button_padding` (`[x, y]`), `menu_margin`; each from 0 to 24. |
 | `text` | Font sizes in points: `body`, `button`, `small`, `monospace`, `heading`. |
 | `colors` | Map of [colour keys](#colour-keys) to colours. |
-| `labels` | Optional map of [custom label keys](#custom-labels) (only used when the user enables **Use theme's custom labels**). |
 | `decor` | Optional picture decorations ([Pictures](#pictures)). |
 | `images` | Optional map of picture names to `data:image/...;base64,...` URLs. |
 
@@ -133,58 +128,6 @@ changes only those two fields.
 | `window_shadow_color` | Drop shadow colour under modal windows. |
 | `popup_shadow_color` | Drop shadow colour under menus and popups. |
 
-## Custom labels
-
-Themes may optionally include a `"labels"` object to suggest themed wording for UI sections, buttons
-and statuses. Because **Use theme's custom labels** is **off by default**, Mr. Ripper keeps its
-standard naming scheme unless the user explicitly turns that option on in **Settings → General**.
-Custom themes never alter output file naming templates (**Settings → File names**).
-
-Each value must be a single line of plain text (at most 180 characters). Unknown keys are ignored.
-
-| Key | Standard default |
-|---|---|
-| `app_title` | `"Mr. Ripper"` |
-| `drives` | `"Drives"` |
-| `opened_from_disk` | `"Opened from disk"` |
-| `no_drive_connected` | `"No drive is connected"` |
-| `rips` | `"Rips"` |
-| `backups` | `"Backups"` |
-| `settings` | `"Settings"` |
-| `tray_open` | `"Tray is open"` |
-| `no_disc` | `"No disc"` |
-| `reading_disc` | `"Reading the disc…"` |
-| `read_failed` | `"Could not be read"` |
-| `ripping_verb` | `"Ripping"` |
-| `empty_tray_heading` | `"The tray is open"` |
-| `empty_disc_heading` | `"Put a disc in"` |
-| `empty_copy` | `"DVD, Blu-ray, 4K Ultra HD, audio CD or ROM game disc. It is read by itself, nothing is copied until you say so."` |
-| `scanning_heading` | `"Reading the disc"` |
-| `failed_heading` | `"This disc could not be read"` |
-| `scene_heading` | `"On this disc"` |
-| `episodes_heading` | `"Episodes"` |
-| `main_film` | `"The film"` |
-| `extras_note` | `"Extras, trailers and menus"` |
-| `rip_film` | `"Rip the film"` |
-| `rip_game` | `"Rip the game"` |
-| `pull_disc_iso` | `"Pull disc ISO"` |
-| `nothing_ticked` | `"Nothing ticked"` |
-| `being_ripped` | `"Being ripped"` |
-| `pull_iso_short` | `"Pull ISO"` |
-| `backup_short` | `"Back up"` |
-| `stop` | `"Stop"` |
-| `waiting_drive` | `"Waiting for the drive"` |
-| `speed_tier_1` | `""` (optional suffix below 3 MB/s) |
-| `speed_tier_2` | `""` (optional suffix for 3–10 MB/s) |
-| `speed_tier_3` | `""` (optional suffix for 10–25 MB/s) |
-| `speed_tier_4` | `""` (optional suffix at ≥ 25 MB/s) |
-| `rips_empty_heading` | `"Nothing has been ripped yet"` |
-| `rips_empty_copy` | `"Pick a disc on the left and press Rip. Several can wait here; each drive works through its own."` |
-| `rips_empty_link` | `"Go to the disc"` |
-| `backups_subtitle` | `"Copies of whole discs. Rip from them whenever you like, without the disc."` |
-| `backups_empty_heading` | `"No backups yet"` |
-| `about_tagline` | `""` (hidden when empty) |
-
 ## Pictures
 
 A theme can decorate the window with PNG, JPEG, WebP or SVG artwork using `"decor"` and `"images"`
@@ -193,7 +136,7 @@ A theme can decorate the window with PNG, JPEG, WebP or SVG artwork using `"deco
 | `decor` key | What it draws |
 |---|---|
 | `window` | Nine-slice frame around the outer window edge. |
-| `top_bar` | Nine-slice frame over the top chrome strip (also enables stamped `app_title` in `chrome_ink`). |
+| `top_bar` | Nine-slice frame over the top chrome strip (also enables the stamped title in `chrome_ink`). |
 | `sidebar_frame` | Nine-slice frame around the sidebar. |
 | `page_frame` | Nine-slice frame around the main page viewport (for example, a CRT monitor bezel). |
 | `bottom_bar` | Nine-slice frame over the bottom rip bar. |
@@ -213,5 +156,6 @@ A **background** (`backdrop`, `sidebar`) accepts `mode` (`"tile"`, `"stretch"` o
 
 **Safety limits:** At most 64 pictures per theme, 1 MB per picture, 2048 px on a side and 4 million
 pixels per raster image, 16 MB per theme JSON, and 32 MB unpacked per `.zip`. SVG pictures are
-rendered with zero external file/URL/image loading and without system font access (convert SVG text
-to paths).
+rendered in the background with zero external file/URL/image loading and without system font access (convert SVG text
+to paths). Per SVG, at most 64 filter steps, `feMorphology` radii up to 32 px at the largest size drawn (1024 px), 64
+`feConvolveMatrix` cells and 8 `feTurbulence` octaves.

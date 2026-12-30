@@ -4,7 +4,7 @@
 
 use super::decor::{self, Decor};
 use super::file::{self, ThemeFile};
-use super::{Labels, Tokens};
+use super::Tokens;
 use mrr_engine::settings::config_dir;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -116,27 +116,6 @@ pub fn builtin(id: &str) -> Option<Tokens> {
         .iter()
         .find(|(i, _)| i == id)
         .map(|(_, t)| *t)
-}
-
-/// The resolved labels of a built-in theme.
-pub fn builtin_labels(id: &str) -> Option<Labels> {
-    static LABELS: OnceLock<Vec<(String, Labels)>> = OnceLock::new();
-    LABELS
-        .get_or_init(|| {
-            builtin_files()
-                .iter()
-                .filter_map(|f| match file::resolve_labels(&f.id, &builtin_file) {
-                    Ok(l) => Some((f.id.clone(), l)),
-                    Err(e) => {
-                        log::error!("built-in theme labels: {e}");
-                        None
-                    }
-                })
-                .collect()
-        })
-        .iter()
-        .find(|(i, _)| i == id)
-        .map(|(_, l)| l.clone())
 }
 
 /// The default (Dark) theme's tokens.
@@ -312,11 +291,6 @@ fn resolve_in(user: &[UserTheme], id: &str) -> Result<Tokens, String> {
     file::resolve(id, &lookup)
 }
 
-fn labels_in(user: &[UserTheme], id: &str) -> Result<Labels, String> {
-    let lookup = |id: &str| builtin_file(id).or_else(|| user.iter().find(|u| u.file.id == id).map(|u| &u.file));
-    file::resolve_labels(id, &lookup)
-}
-
 fn decor_in(user: &[UserTheme], id: &str) -> Result<Option<Decor>, String> {
     let lookup = |id: &str| builtin_file(id).or_else(|| user.iter().find(|u| u.file.id == id).map(|u| &u.file));
     let chain = file::chain(id, &lookup)?;
@@ -334,14 +308,6 @@ pub fn tokens(id: &str) -> Result<Tokens, String> {
         return Ok(t);
     }
     resolve_in(&lock().user, id)
-}
-
-/// The resolved custom labels of theme `id`.
-pub fn labels(id: &str) -> Result<Arc<Labels>, String> {
-    if let Some(l) = builtin_labels(id) {
-        return Ok(Arc::new(l));
-    }
-    labels_in(&lock().user, id).map(Arc::new)
 }
 
 /// The pictures of theme `id` and where they go (`None` for a theme without `decor`).
@@ -472,10 +438,8 @@ pub fn import(name: &str, bytes: &[u8]) -> Result<Vec<String>, String> {
     // Validate the whole new set (themes in one zip may extend each other) before keeping any.
     let mut user = s.user.clone();
     for (f, text) in &files {
-        let file_name = user
-            .iter()
-            .find(|u| u.file.id == f.id)
-            .map_or_else(|| format!("{}.json", f.id), |u| u.file_name.clone());
+        let own = user.iter().find(|u| u.file.id == f.id).map(|u| u.file_name.clone());
+        let file_name = own.unwrap_or_else(|| free_name(&f.id, &user, s.dir.as_deref()));
         user.retain(|u| u.file.id != f.id);
         user.push(UserTheme { file: f.clone(), text: text.clone(), file_name });
     }
@@ -499,6 +463,16 @@ pub fn import(name: &str, bytes: &[u8]) -> Result<Vec<String>, String> {
     s.problems.retain(|p| !files.iter().any(|(f, _)| p.contains(&format!("\"{}\"", f.id))));
     s.generation += 1;
     Ok(files.into_iter().map(|(f, _)| f.id).collect())
+}
+
+/// A file name for a new theme that nothing has yet: another theme, or a file that could not be
+/// read, may be called like the new theme's id.
+fn free_name(id: &str, user: &[UserTheme], dir: Option<&Path>) -> String {
+    let taken = |name: &String| {
+        user.iter().any(|u| u.file_name.eq_ignore_ascii_case(name)) || dir.is_some_and(|d| d.join(name).symlink_metadata().is_ok())
+    };
+    let numbered = (2u32..).map(|n| format!("{id}-{n}.json"));
+    std::iter::once(format!("{id}.json")).chain(numbered).find(|name| !taken(name)).unwrap_or_default()
 }
 
 /// Removes one of the user's themes. Themes extending it stop working until it is back.
@@ -580,20 +554,21 @@ fn unzip(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
         if size > cap {
             return Err(format!("{name} is larger than {} KB.", cap / 1024));
         }
-        total += size;
-        if total > MAX_ZIP_BYTES {
-            return Err(format!("The zip file holds more than {} MB.", MAX_ZIP_BYTES / 1024 / 1024));
-        }
         if !bytes.get(local..).is_some_and(|b| b.starts_with(&[0x50, 0x4b, 0x03, 0x04])) {
             return Err(bad());
         }
         let start = local + 30 + u16_at(local + 26).ok_or_else(bad)? + u16_at(local + 28).ok_or_else(bad)?;
         let data = bytes.get(start..start + packed).ok_or_else(bad)?;
+        // What it really unpacks to counts, not what the zip says about it.
+        let left = MAX_ZIP_BYTES - total;
+        let too_much = || format!("The zip file holds more than {} MB, or {name} is damaged.", MAX_ZIP_BYTES / 1024 / 1024);
         let content = match method {
+            0 if data.len() > cap.min(left) => return Err(too_much()),
             0 => data.to_vec(),
-            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(data, cap).map_err(|_| bad())?,
+            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(data, cap.min(left)).map_err(|_| too_much())?,
             _ => return Err(format!("{name} is compressed in a way Mr. Ripper can't read; zip it again.")),
         };
+        total += content.len();
         out.push((name, content));
     }
     Ok(out)
@@ -760,7 +735,7 @@ pub(crate) mod tests {
             let dir = std::env::temp_dir().join(format!("mr-ripper-themes-test-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             init_in(Some(dir.clone()));
-            let json = br##"{"format":"mr-ripper-theme/1","name":"Sunset Deck","colors":{"accent":"#ff5577"},"labels":{"rips":"Hot Queue"}}"##;
+            let json = br##"{"format":"mr-ripper-theme/1","name":"Sunset Deck","colors":{"accent":"#ff5577"}}"##;
             assert_eq!(import("sunset.json", json).unwrap(), ["sunset-deck"]);
             assert!(dir.join("sunset-deck.json").exists());
 
@@ -768,7 +743,6 @@ pub(crate) mod tests {
             reload();
             assert!(problems().is_empty(), "{:?}", problems());
             assert_eq!(tokens("sunset-deck").unwrap().accent, eframe::egui::Color32::from_rgb(0xff, 0x55, 0x77));
-            assert_eq!(labels("sunset-deck").unwrap().rips, "Hot Queue");
 
             // Drop a broken file into the folder and reload: it shows up in problems without breaking valid themes.
             std::fs::write(dir.join("broken.json"), b"{not json").unwrap();
@@ -793,7 +767,6 @@ pub(crate) mod tests {
             assert_eq!(import("crt-arcade.zip", &zip_store(&entries)).unwrap(), ["crt-arcade"]);
             assert!(decor("crt-arcade").unwrap().is_some());
             assert!(tokens("crt-arcade").unwrap().dark);
-            assert_eq!(labels("crt-arcade").unwrap().rip_film, "Insert Coin & Rip!");
         });
         // Also imports directly from the unzipped folder JSON beside its pictures/.
         fresh(|| {
@@ -843,6 +816,50 @@ pub(crate) mod tests {
             assert!(parsed.images.contains_key("pictures/gem-pink.svg"));
             assert!(!parsed.images.contains_key("pictures/icons/help.svg"));
         });
+    }
+
+    #[test]
+    fn a_new_theme_never_takes_the_file_of_another() {
+        fresh(|| {
+            let dir = std::env::temp_dir().join(format!("mr-ripper-themes-names-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("night.json"), r#"{"format":"mr-ripper-theme/1","name":"My Hand Made"}"#).unwrap();
+            std::fs::write(dir.join("day.json"), "{a typo").unwrap();
+            init_in(Some(dir.clone()));
+            for name in ["Night", "Day", "Night"] {
+                import("x.json", format!(r#"{{"format":"mr-ripper-theme/1","name":"{name}"}}"#).as_bytes()).unwrap();
+            }
+            reload();
+            assert!(["my-hand-made", "night", "day"].iter().all(|id| tokens(id).is_ok()));
+            assert_eq!(std::fs::read_to_string(dir.join("day.json")).unwrap(), "{a typo");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn a_zip_that_understates_its_size_is_refused() {
+        // Many entries share one run of zeros and claim to unpack to a single byte.
+        let packed = miniz_oxide::deflate::compress_to_vec(&vec![0; 1 << 20], 9);
+        let mut zip = vec![0x50, 0x4b, 0x03, 0x04];
+        zip.extend_from_slice(&[0; 26]);
+        zip.extend_from_slice(&packed);
+        let dir = zip.len();
+        for _ in 0..200 {
+            let mut entry = [0; 46];
+            entry[..4].copy_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+            entry[10] = 8;
+            entry[20..24].copy_from_slice(&(packed.len() as u32).to_le_bytes());
+            entry[24] = 1;
+            entry[28] = 5;
+            zip.extend_from_slice(&entry);
+            zip.extend_from_slice(b"x.png");
+        }
+        zip.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 200, 0, 200, 0, 0, 0, 0, 0]);
+        zip.extend_from_slice(&(dir as u32).to_le_bytes());
+        zip.extend_from_slice(&[0, 0]);
+        assert!(unzip(&zip).unwrap_err().contains("32 MB"));
     }
 
     #[test]

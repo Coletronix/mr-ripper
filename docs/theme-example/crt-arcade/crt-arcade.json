@@ -28,11 +28,6 @@
     "error": "#ff4f6d",
     "highlight_edge": "#3cf2b8"
   },
-  "labels": {
-    "rips": "Arcade Queue",
-    "rip_film": "Insert Coin & Rip!",
-    "about_tagline": "CRT Arcade example custom theme."
-  },
   "decor": {
     "panel": { "image": "pictures/frame.svg", "slice": 6, "width": 5, "outset": 1, "opacity": 0.6 },
     "backdrop": { "image": "pictures/grid.svg", "scale": 1.25, "opacity": 0.25 },

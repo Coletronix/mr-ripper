@@ -1,7 +1,6 @@
 //! Theme files: JSON with the format tag `mr-ripper-theme/1`. A theme names the theme it
 //! `extends` (`dark` when it names none) and sets only what it changes; the chain is merged from
-//! the root down and then resolved into [`Tokens`] and [`Labels`]. `docs/themes.md` describes the
-//! format.
+//! the root down and then resolved into [`Tokens`]. `docs/themes.md` describes the format.
 //!
 //! ```json
 //! {"format": "mr-ripper-theme/1", "name": "Night Shift", "extends": "dark",
@@ -13,7 +12,7 @@
 //! by `*f` to fade it (`f` from 0 to 1). References are resolved after merging, so
 //! `"highlight_edge": "@accent"` follows a child theme's `accent`.
 
-use super::{COLOR_KEYS, LABEL_KEYS, Labels, ShadowShape, Spacing, TextSizes, Tokens};
+use super::{COLOR_KEYS, ShadowShape, Spacing, TextSizes, Tokens};
 use eframe::egui::Color32;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -23,11 +22,12 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const FORMAT: &str = "mr-ripper-theme/1";
 /// WAVEStorm themes can also be imported directly and are translated automatically.
 pub const WAVESTORM_FORMAT: &str = "wavestorm-theme/1";
-/// Hostile-input caps: file size (pictures included), name length, label length, inheritance depth.
+/// Hostile-input caps: file size (pictures included), name length, inheritance depth.
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_NAME: usize = 80;
-const MAX_LABEL: usize = 180;
 const MAX_DEPTH: usize = 16;
+/// Widest gap between widgets; with more, the way back to another theme can end up off the window.
+const MAX_SPACING: f32 = 24.0;
 /// The theme every chain ends at; it sets every key.
 pub const ROOT: &str = "dark";
 
@@ -61,10 +61,6 @@ pub struct ThemeFile {
     /// Colour keys ([`COLOR_KEYS`]) to a colour, or a list of as many colours as the key takes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub colors: BTreeMap<String, Value>,
-    /// Optional UI label overrides ([`LABEL_KEYS`]); only applied when the user enables custom
-    /// theme labels in Settings.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub labels: BTreeMap<String, String>,
     /// Where pictures go (`decor.rs`): frames, backgrounds, ornaments and disc art.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub decor: Map<String, Value>,
@@ -101,11 +97,6 @@ impl ThemeFile {
     pub fn unknown_colors(&self) -> Vec<&str> {
         self.colors.keys().map(String::as_str).filter(|k| !COLOR_KEYS.iter().any(|(c, ..)| c == k)).collect()
     }
-
-    /// Label keys this file sets that this version of Mr. Ripper does not know (ignored).
-    pub fn unknown_labels(&self) -> Vec<&str> {
-        self.labels.keys().map(String::as_str).filter(|k| !LABEL_KEYS.iter().any(|(c, ..)| c == k)).collect()
-    }
 }
 
 /// An id from a name: lower-case letters, digits and single dashes.
@@ -121,7 +112,7 @@ pub fn slug(name: &str) -> String {
     s.trim_end_matches('-').chars().take(MAX_NAME).collect()
 }
 
-/// Checks a theme file's text: size, format tag, name, id, colours, labels and picture headers.
+/// Checks a theme file's text: size, format tag, name, id, colours and picture headers.
 /// Whether references and inheritance work out is checked by [`resolve`].
 pub fn parse(text: &str) -> Result<ThemeFile, String> {
     if text.len() > MAX_BYTES {
@@ -166,14 +157,6 @@ pub fn parse(text: &str) -> Result<ThemeFile, String> {
                 return Err(format!("colour {key}: expected {len} colour(s), found a list of {}", items.len()));
             }
             v => check(v)?,
-        }
-    }
-    for (key, value) in &f.labels {
-        if value.chars().count() > MAX_LABEL {
-            return Err(format!("label {key}: at most {MAX_LABEL} characters"));
-        }
-        if value.chars().any(|c| c.is_control()) {
-            return Err(format!("label {key}: must be a single line of plain text"));
         }
     }
     super::decor::check_images(&f)?;
@@ -468,7 +451,6 @@ fn translate_wavestorm(v: Value) -> Result<ThemeFile, String> {
         spacing,
         text,
         colors,
-        labels: BTreeMap::new(),
         decor,
         images,
     })
@@ -519,7 +501,6 @@ fn deep_merge(parent: &mut Map<String, Value>, child: &Map<String, Value>) {
 pub fn merge(chain: &[&ThemeFile]) -> ThemeFile {
     let mut merged = chain[0].clone();
     merged.colors.clear();
-    merged.labels.clear();
     merged.shape.clear();
     merged.spacing.clear();
     merged.text.clear();
@@ -535,9 +516,6 @@ pub fn merge(chain: &[&ThemeFile]) -> ThemeFile {
         for (k, v) in &f.colors {
             merged.colors.insert(k.clone(), v.clone());
         }
-        for (k, v) in &f.labels {
-            merged.labels.insert(k.clone(), v.clone());
-        }
     }
     merged
 }
@@ -552,6 +530,12 @@ pub fn tokens(f: &ThemeFile) -> Result<Tokens, String> {
         return Err("shape: control_height must be between 20 and 56".into());
     }
     let spacing: Spacing = serde_json::from_value(section("spacing", &f.spacing)?).map_err(|e| format!("spacing: {e}"))?;
+    let gaps = [("item", spacing.item), ("button_padding", spacing.button_padding), ("menu_margin", [f32::from(spacing.menu_margin); 2])];
+    for (name, gap) in gaps {
+        if !gap.iter().all(|v| (0.0..=MAX_SPACING).contains(v)) {
+            return Err(format!("spacing.{name}: must be between 0 and {MAX_SPACING}"));
+        }
+    }
     let text_size: TextSizes = serde_json::from_value(section("text", &f.text)?).map_err(|e| format!("text: {e}"))?;
     for (name, v) in [("body", text_size.body), ("button", text_size.button), ("small", text_size.small), ("monospace", text_size.monospace), ("heading", text_size.heading)] {
         if !(8.0..=32.0).contains(&v) {
@@ -580,15 +564,6 @@ pub fn tokens(f: &ThemeFile) -> Result<Tokens, String> {
         }
     }
     Ok(t)
-}
-
-/// Optional UI labels of a merged theme, with standard defaults for anything left out.
-pub fn labels(f: &ThemeFile) -> Labels {
-    let mut out = Labels::standard();
-    for (key, value) in &f.labels {
-        let _ = out.set(key, value.clone());
-    }
-    out
 }
 
 /// The colours of `key`, resolving references (`visiting` catches loops).
@@ -665,18 +640,11 @@ pub fn resolve<'a>(id: &str, lookup: &dyn Fn(&str) -> Option<&'a ThemeFile>) -> 
     tokens(&merge(&chain)).map_err(|e| format!("Theme \"{}\": {e}", chain[0].name))
 }
 
-/// The merged labels of theme `id`, its parents found by `lookup`.
-pub fn resolve_labels<'a>(id: &str, lookup: &dyn Fn(&str) -> Option<&'a ThemeFile>) -> Result<Labels, String> {
-    let chain = chain(id, lookup)?;
-    Ok(labels(&merge(&chain)))
-}
-
-/// A theme file as text: the fixed fields first, colours in [`COLOR_KEYS`] order, labels in
-/// [`LABEL_KEYS`] order, then pictures, one per line.
+/// A theme file as text: the fixed fields first, colours in [`COLOR_KEYS`] order, then
+/// pictures, one per line.
 pub fn to_text(f: &ThemeFile) -> String {
     let mut head = f.clone();
     head.colors.clear();
-    head.labels.clear();
     head.images.clear();
     let mut text = serde_json::to_string_pretty(&head).unwrap_or_default();
     let line = |k: &str, v: String| format!("    {}: {v}", Value::from(k));
@@ -685,13 +653,8 @@ pub fn to_text(f: &ThemeFile) -> String {
         .chain(f.unknown_colors())
         .map(|k| line(k, serde_json::to_string(&f.colors[k]).unwrap_or_default()))
         .collect();
-    let known_labels = LABEL_KEYS.iter().map(|(k, ..)| *k).filter(|k| f.labels.contains_key(*k));
-    let labels_lines: Vec<String> = known_labels
-        .chain(f.unknown_labels())
-        .map(|k| line(k, Value::from(f.labels[k].as_str()).to_string()))
-        .collect();
     let images: Vec<String> = f.images.iter().map(|(k, v)| line(k, Value::from(v.as_str()).to_string())).collect();
-    for (name, lines) in [("colors", colors), ("labels", labels_lines), ("images", images)] {
+    for (name, lines) in [("colors", colors), ("images", images)] {
         if lines.is_empty() {
             continue;
         }
@@ -754,7 +717,6 @@ mod tests {
             (r#"{"format":"mr-ripper-theme/1","name":"x","colors":{"base":"red"}}"#, "not a colour"),
             (r#"{"format":"mr-ripper-theme/1","name":"x","colors":{"base":"@text*2"}}"#, "between 0 and 1"),
             (r#"{"format":"mr-ripper-theme/1","name":"x","colour":{}}"#, "unknown field"),
-            (r#"{"format":"mr-ripper-theme/1","name":"x","labels":{"rips":"line1\nline2"}}"#, "single line"),
         ];
         for (text, want) in cases {
             let e = parse(text).unwrap_err();
@@ -781,14 +743,12 @@ mod tests {
     }
 
     #[test]
-    fn unknown_colours_and_labels_are_ignored() {
+    fn unknown_colours_are_ignored() {
         let files = with_root(&[
-            r##"{"format":"mr-ripper-theme/1","name":"future","colors":{"hologram":"#123456"},"labels":{"future_button":"Warp"}}"##,
+            r##"{"format":"mr-ripper-theme/1","name":"future","colors":{"hologram":"#123456"}}"##,
         ]);
         assert_eq!(files[1].unknown_colors(), ["hologram"]);
-        assert_eq!(files[1].unknown_labels(), ["future_button"]);
         assert!(resolve("future", &lookup(&files)).is_ok());
-        assert_eq!(resolve_labels("future", &lookup(&files)).unwrap(), Labels::standard());
     }
 
     #[test]

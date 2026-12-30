@@ -16,24 +16,23 @@ const PICTURE: f32 = 148.0;
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     let Some(tab) = app.state.tab() else { return no_drive(app, ui) };
-    let lbl = theme::labels();
     match &tab.state {
         TabState::Empty { tray_open } => {
-            let heading = if *tray_open { &lbl.empty_tray_heading } else { &lbl.empty_disc_heading };
-            message(ui, 0.0, false, heading, &lbl.empty_copy, |ui| {
+            let open = *tray_open;
+            message(ui, 0.0, false, if open { "The tray is open" } else { "Put a disc in" }, "DVD, Blu-ray, 4K Ultra HD, audio CD or ROM game disc. It is read by itself, nothing is copied until you say so.", |ui| {
                 commands::button(app, ui, Command::Tray);
                 commands::button(app, ui, Command::OpenImage);
             });
         }
         TabState::Scanning { step, progress, cancel } => {
             let (step, fraction, cancel) = (step.clone(), progress.fraction(), cancel.clone());
-            message(ui, 1.0, true, &lbl.scanning_heading, &step, |ui| {
+            message(ui, 1.0, true, "Reading the disc", &step, |ui| {
                 ui.allocate_ui(vec2(260.0, 10.0), |ui| {
                     if fraction > 0.0 {
                         bar(ui, fraction, t().accent, 6.0);
                     }
                 });
-                if kit::button(ui, icons::X, &lbl.stop).clicked() {
+                if kit::button(ui, icons::X, "Stop").clicked() {
                     cancel.cancel();
                 }
             });
@@ -53,7 +52,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         TabState::Failed { message: reason, .. } => {
             let reason = reason.clone();
-            message(ui, 0.0, false, &lbl.failed_heading, &reason, |ui| {
+            message(ui, 0.0, false, "This disc could not be read", &reason, |ui| {
                 commands::button(app, ui, Command::Rescan);
                 commands::button(app, ui, Command::ShowLog);
                 commands::button(app, ui, Command::Tray);
@@ -221,23 +220,11 @@ fn next_step(app: &mut App, ui: &mut Ui) {
 /// How far a running rip is, in one bar and one line.
 pub fn progress(app: &mut App, ui: &mut Ui, job: &Job) {
     let bevel = t().bevel;
-    let lbl = theme::labels();
     let (fraction, line, waiting) = {
         let state = job.state();
         let mut parts = vec![format!("{:.0}%", state.fraction() * 100.0), state.step.clone()];
         if state.progress.bytes_per_second > 1.0 {
-            let bps = state.progress.bytes_per_second;
-            let tier = match bps / 1e6 {
-                s if s >= 25.0 => lbl.speed_tier_4.as_str(),
-                s if s >= 10.0 => lbl.speed_tier_3.as_str(),
-                s if s >= 3.0 => lbl.speed_tier_2.as_str(),
-                _ => lbl.speed_tier_1.as_str(),
-            };
-            if tier.is_empty() {
-                parts.push(format!("{}/s", bytes(bps as u64)));
-            } else {
-                parts.push(format!("{}/s ({tier})", bytes(bps as u64)));
-            }
+            parts.push(format!("{}/s", bytes(state.progress.bytes_per_second as u64)));
         }
         if let Some(left) = state.step_remaining() {
             parts.push(format!("{} left", about(left)));
@@ -245,15 +232,14 @@ pub fn progress(app: &mut App, ui: &mut Ui, job: &Job) {
         (state.fraction(), parts.join("  ·  "), state.phase == Phase::Waiting)
     };
     ui.horizontal(|ui| {
-        let stop_w = (lbl.stop.len() as f32 * 8.0 + 56.0).clamp(100.0, 180.0);
-        let width = (ui.available_width() - stop_w).max(60.0);
+        let width = (ui.available_width() - 100.0).max(60.0);
         ui.allocate_ui_with_layout(vec2(width, 26.0), Layout::left_to_right(Align::Center), |ui| bar(ui, fraction, t().accent, if bevel { 10.0 } else { 8.0 }));
-        if kit::button(ui, icons::X, &lbl.stop).clicked() {
+        if kit::button(ui, icons::X, "Stop").clicked() {
             job.cancel.cancel();
             app.state.toast(LogLevel::Info, format!("Stopping {}", job.spec.title()));
         }
     });
-    ui.label(egui::RichText::new(if waiting { lbl.waiting_drive.clone() } else { line }).size(12.5).color(t().dim));
+    ui.label(egui::RichText::new(if waiting { "Waiting for the drive".to_owned() } else { line }).size(12.5).color(t().dim));
 }
 
 fn picture(app: &mut App, ui: &Ui, rect: Rect, job: Option<&Job>) {

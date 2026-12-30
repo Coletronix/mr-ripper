@@ -33,15 +33,6 @@
     "highlight_edge": "#4f83ff",
     "chrome_ink": "#10130f"
   },
-  "labels": {
-    "app_title": "MR. DVD",
-    "scene_heading": "SCENE SELECTIONS",
-    "episodes_heading": "SCENE SELECTIONS",
-    "main_film": "PLAY",
-    "extras_note": "SPECIAL FEATURES",
-    "rip_film": "PLAY / RIP",
-    "about_tagline": "MR. DVD — 1980s Spaceballs CRT monitor console."
-  },
   "decor": {
     "window": { "image": "pictures/window-edge.svg", "slice": 3, "width": 2 },
     "top_bar": { "image": "pictures/top-bar.svg", "slice": [18, 8, 18, 8], "width": [18, 8, 18, 8], "center": true },
