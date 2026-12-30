@@ -176,6 +176,8 @@ pub struct CellPlayback {
     pub stc_discontinuity: bool,
     pub seamless_angle: bool,
     pub still_time: u8,
+    /// 1-based index into `Pgc::cell_commands`, or 0 when this cell has no command.
+    pub cell_cmd_nr: u8,
     pub playback_time: Duration,
     pub first_sector: u32,
     pub first_ilvu_end_sector: u32,
@@ -207,6 +209,10 @@ pub struct Pgc {
     pub program_map: Vec<u8>,
     pub cells: Vec<CellPlayback>,
     pub cell_positions: Vec<CellPosition>,
+    /// 8-byte DVD VM pre-commands from the PGC command table (empty if absent or malformed).
+    pub pre_commands: Vec<[u8; 8]>,
+    /// 8-byte DVD VM cell commands referenced by `CellPlayback::cell_cmd_nr` (1-based).
+    pub cell_commands: Vec<[u8; 8]>,
 }
 
 /// Read an IFO file, falling back to `.BUP` if `.IFO` is missing or fails to parse.
@@ -589,9 +595,12 @@ fn parse_pgc(data: &[u8], off: usize, fallback_fmt: VideoFormat) -> Result<Pgc> 
         palette_rgb[i] = ycbcr_to_rgb(entry);
     }
 
+    let command_table_offset = usize::from(be_u16(data, off + 0xE4)?);
     let program_map_offset = usize::from(be_u16(data, off + 0xE6)?);
     let cell_playback_offset = usize::from(be_u16(data, off + 0xE8)?);
     let cell_position_offset = usize::from(be_u16(data, off + 0xEA)?);
+
+    let (pre_commands, cell_commands) = parse_pgc_commands(data, off, command_table_offset);
 
     let program_map = if nr_of_programs > 0 && program_map_offset != 0 {
         let start = off
@@ -631,6 +640,7 @@ fn parse_pgc(data: &[u8], off: usize, fallback_fmt: VideoFormat) -> Result<Pgc> 
                 stc_discontinuity: (flags & 0x02) != 0,
                 seamless_angle: (flags & 0x01) != 0,
                 still_time: data[c + 2],
+                cell_cmd_nr: data[c + 3],
                 playback_time: parse_dvd_time(&data[c + 4..c + 8], fallback_fmt),
                 first_sector: be_u32(data, c + 8)?,
                 first_ilvu_end_sector: be_u32(data, c + 12)?,
@@ -681,7 +691,52 @@ fn parse_pgc(data: &[u8], off: usize, fallback_fmt: VideoFormat) -> Result<Pgc> 
         program_map,
         cells,
         cell_positions,
+        pre_commands,
+        cell_commands,
     })
+}
+
+/// Parse the PGC command table (`PGC_CMDT`), extracting pre-commands and cell commands.
+/// Degrades gracefully to empty lists if a disc carries a truncated/malformed command table.
+fn parse_pgc_commands(data: &[u8], pgc_off: usize, cmd_rel: usize) -> (Vec<[u8; 8]>, Vec<[u8; 8]>) {
+    if cmd_rel == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let Some(start) = pgc_off.checked_add(cmd_rel) else {
+        return (Vec::new(), Vec::new());
+    };
+    if start.checked_add(8).is_none_or(|end| end > data.len()) {
+        return (Vec::new(), Vec::new());
+    }
+    let nr_pre = usize::from(u16::from_be_bytes([data[start], data[start + 1]]));
+    let nr_post = usize::from(u16::from_be_bytes([data[start + 2], data[start + 3]]));
+    let nr_cell = usize::from(u16::from_be_bytes([data[start + 4], data[start + 5]]));
+    let end_addr = usize::from(u16::from_be_bytes([data[start + 6], data[start + 7]]));
+    let table_end = start
+        .checked_add(end_addr)
+        .and_then(|v| v.checked_add(1))
+        .unwrap_or(data.len())
+        .min(data.len());
+
+    let read_cmds = |offset: usize, count: usize| -> Vec<[u8; 8]> {
+        let avail = table_end.saturating_sub(offset) / 8;
+        let n = count.min(avail);
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let mut cmd = [0u8; 8];
+            cmd.copy_from_slice(&data[offset + i * 8..offset + (i + 1) * 8]);
+            out.push(cmd);
+        }
+        out
+    };
+
+    let pre_off = start + 8;
+    let pre_commands = read_cmds(pre_off, nr_pre);
+    let cell_off = pre_off
+        .saturating_add(nr_pre.saturating_mul(8))
+        .saturating_add(nr_post.saturating_mul(8));
+    let cell_commands = read_cmds(cell_off, nr_cell);
+    (pre_commands, cell_commands)
 }
 
 /// Decode a 4-byte DVD BCD timestamp (`HH MM SS FF` with frame rate in top 2 bits of `FF`).

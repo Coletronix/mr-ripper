@@ -11,7 +11,7 @@ use crate::crypto::{
     protected_error, read_up_to,
 };
 use crate::mpls::Playlist;
-use mrr_core::{CancelToken, Error, Event, EventSink, Extent, Progress, Result, SECTOR};
+use mrr_core::{CancelToken, Error, Event, EventSink, Extent, Progress, Result, SECTOR, SpeedEma};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -323,7 +323,7 @@ pub(crate) fn remux_playlist(
     let mut out_buf = Vec::with_capacity(OUT_BUF_FLUSH + PACKET_188 * 16);
 
     let mut stats = CopyStats::default();
-    let mut smoothed_bps = 0.0f64;
+    let mut speed = SpeedEma::default();
     let mut last_bytes_read = 0u64;
 
     let first_in_90k = playlist
@@ -519,12 +519,7 @@ pub(crate) fn remux_playlist(
             let elapsed = now.saturating_duration_since(last_progress);
             if elapsed >= PROGRESS_INTERVAL {
                 let delta_bytes = stats.bytes_read.saturating_sub(last_bytes_read);
-                let inst_bps = delta_bytes as f64 / elapsed.as_secs_f64();
-                smoothed_bps = if smoothed_bps == 0.0 {
-                    inst_bps
-                } else {
-                    0.7 * smoothed_bps + 0.3 * inst_bps
-                };
+                let smoothed_bps = speed.update(delta_bytes, elapsed);
                 last_bytes_read = stats.bytes_read;
                 last_progress = now;
 

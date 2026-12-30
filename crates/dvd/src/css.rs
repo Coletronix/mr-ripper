@@ -253,8 +253,18 @@ impl CssReader {
 
     /// Reads sectors of one VOB file with its key.
     fn read_vob(&mut self, lba: u64, buf: &mut [u8], key: u64) -> Result<()> {
-        if self.key_lba != Some(key) {
-            self.seek_title_key(key)?;
+        if self.key_lba != Some(key)
+            && let Err(err) = self.seek_title_key(key)
+        {
+            // ARccOS/RipGuard discs sometimes put unreadable dummy sectors at sector 0 of a
+            // VOB while the playable cells further in are clean: try acquiring the VOB's key
+            // directly at `lba`, then cache it under `key` so sector 0 is not retried.
+            if lba != key {
+                self.seek_title_key(lba)?;
+                self.key_lba = Some(key);
+            } else {
+                return Err(err);
+            }
         }
         if self.current_lba != Some(lba) {
             self.raw_seek(lba, DVDCSS_SEEK_MPEG)?;

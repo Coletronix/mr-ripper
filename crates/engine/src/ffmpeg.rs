@@ -3,7 +3,7 @@
 
 use crate::tools::{Tool, format_stderr_tail, part_path, promote_part_file, run_capture, run_streaming};
 use mrr_core::lang;
-use mrr_core::{CancelToken, Error, Event, EventSink, NullSink, Progress, Result, StreamKind};
+use mrr_core::{CancelToken, Error, Event, EventSink, NullSink, Progress, Result, SpeedEma, StreamKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
@@ -1546,13 +1546,15 @@ fn build_audio_args(
 pub struct ProgressParser {
     out_time_us: Option<u64>,
     total_size: u64,
-    started: Option<Instant>,
+    last_size: u64,
+    last_sample: Option<Instant>,
     last_emit: Option<Instant>,
+    speed: SpeedEma,
 }
 
 impl ProgressParser {
     pub fn new() -> Self {
-        Self { started: Some(Instant::now()), ..Self::default() }
+        Self { last_sample: Some(Instant::now()), ..Self::default() }
     }
 
     /// Feed one stdout line from `-progress pipe:1`. Returns `Some(Progress)` when a progress
@@ -1593,11 +1595,17 @@ impl ProgressParser {
                 }
                 self.last_emit = Some(now);
 
-                let elapsed = self
-                    .started
-                    .map(|s| now.duration_since(s).as_secs_f64())
-                    .unwrap_or(0.0);
-                let bps = if elapsed > 0.05 { self.total_size as f64 / elapsed } else { 0.0 };
+                let bps = if let Some(prev) = self.last_sample {
+                    let dt = now.saturating_duration_since(prev);
+                    let delta = self.total_size.saturating_sub(self.last_size);
+                    self.last_size = self.total_size;
+                    self.last_sample = Some(now);
+                    self.speed.update(delta, dt)
+                } else {
+                    self.last_size = self.total_size;
+                    self.last_sample = Some(now);
+                    0.0
+                };
 
                 let (done, total) = match total_duration {
                     Some(dur) if !dur.is_zero() => {

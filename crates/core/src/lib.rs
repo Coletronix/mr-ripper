@@ -13,7 +13,7 @@ pub mod sector;
 pub use cd::{C2_BYTES, CD_SECTOR, CdAudio, CdDrive, Toc, TocEntry};
 pub use cancel::CancelToken;
 pub use error::{Error, Result};
-pub use event::{Event, EventSink, LogLevel, NullSink, Progress};
+pub use event::{Event, EventSink, LogLevel, NullSink, Progress, SpeedEma};
 pub use fs::{DirEntry, DiscFs, Extent, FolderFs, ReadSeek};
 pub use media::*;
 pub use sector::{FileSectorReader, SECTOR, SectorReader};

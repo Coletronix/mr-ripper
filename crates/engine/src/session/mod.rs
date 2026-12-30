@@ -12,7 +12,7 @@ use crate::job::{Job, Phase, Work};
 use crate::queue::{Resources, SlotGuard, Slots};
 use crate::settings::Settings;
 use crate::tools::Tools;
-use mrr_core::{Album, Disc, Error, EventSink, Progress, Result, Source, Toc};
+use mrr_core::{Album, Disc, Error, EventSink, Progress, Result, Source, SpeedEma, Toc};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -155,32 +155,31 @@ fn finish_file(from: &Path, to: &Path) -> Result<PathBuf> {
     Ok(to)
 }
 
-/// A speed that follows the last few seconds.
+/// A responsive time-normalized speed meter for backups, ISO copies, and MakeMKV reads.
 struct Meter {
     last: Option<(Instant, u64)>,
-    speed: f64,
+    speed: SpeedEma,
 }
 
 impl Meter {
     fn new() -> Self {
-        Self { last: None, speed: 0.0 }
+        Self { last: None, speed: SpeedEma::default() }
     }
     /// `None` until enough time has passed since the last report.
     fn tick(&mut self, done: u64, total: u64, lba: Option<u64>) -> Option<Progress> {
         let now = Instant::now();
         match self.last {
             Some((then, before)) => {
-                let seconds = (now - then).as_secs_f64();
-                if seconds < 0.25 && done < total {
+                let dt = now.saturating_duration_since(then);
+                if dt.as_secs_f64() < 0.25 && done < total {
                     return None;
                 }
-                let speed = done.saturating_sub(before) as f64 / seconds.max(0.001);
-                let weight = if self.speed == 0.0 { 1.0 } else { (seconds / 4.0).min(1.0) };
-                self.speed += (speed - self.speed) * weight;
+                let delta = done.saturating_sub(before);
+                self.speed.update(delta, dt);
                 self.last = Some((now, done));
             }
             None => self.last = Some((now, done)),
         }
-        Some(Progress { done, total, bytes_per_second: self.speed, lba })
+        Some(Progress { done, total, bytes_per_second: self.speed.bytes_per_second(), lba })
     }
 }

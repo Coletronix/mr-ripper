@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use mrr_core::{
     AudioTrack, C2_BYTES, CD_SECTOR, CancelToken, CdAudio, CdDrive, Error, Event, EventSink,
-    Progress, Result, Toc, TrackVerification,
+    Progress, Result, SpeedEma, Toc, TrackVerification,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1200,15 +1200,25 @@ impl TrackEmitter {
 
 struct ProgressTracker {
     done: u64,
+    last_done: u64,
     total: u64,
-    started: Instant,
+    last_sample: Instant,
     last_emit: Option<Instant>,
+    speed: SpeedEma,
     last_lba: Option<u64>,
 }
 
 impl ProgressTracker {
     fn new(total: u64) -> Self {
-        Self { done: 0, total, started: Instant::now(), last_emit: None, last_lba: None }
+        Self {
+            done: 0,
+            last_done: 0,
+            total,
+            last_sample: Instant::now(),
+            last_emit: None,
+            speed: SpeedEma::default(),
+            last_lba: None,
+        }
     }
 
     fn advance(&mut self, sectors: u64, lba: Option<u64>, sink: &dyn EventSink) {
@@ -1220,22 +1230,21 @@ impl ProgressTracker {
             .is_none_or(|prev| now.duration_since(prev) >= PROGRESS_INTERVAL);
         if should_emit {
             self.last_emit = Some(now);
-            self.emit(sink);
+            self.emit(now, sink);
         }
     }
 
     fn emit_final(&mut self, sink: &dyn EventSink) {
         self.done = self.total;
-        self.emit(sink);
+        self.emit(Instant::now(), sink);
     }
 
-    fn emit(&self, sink: &dyn EventSink) {
-        let elapsed = self.started.elapsed().as_secs_f64();
-        let bps = if elapsed > 1e-6 {
-            (self.done as f64 * CD_SECTOR as f64) / elapsed
-        } else {
-            0.0
-        };
+    fn emit(&mut self, now: Instant, sink: &dyn EventSink) {
+        let dt = now.saturating_duration_since(self.last_sample);
+        let delta_bytes = self.done.saturating_sub(self.last_done).saturating_mul(CD_SECTOR as u64);
+        let bps = self.speed.update(delta_bytes, dt);
+        self.last_done = self.done;
+        self.last_sample = now;
         sink.send(Event::Progress(Progress {
             done: self.done,
             total: self.total,
