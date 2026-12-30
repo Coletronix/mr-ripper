@@ -29,6 +29,11 @@ pub struct SenseData {
 }
 
 impl SenseData {
+    /// The unrecovered read error a drive should have reported for this sector.
+    pub fn unreadable(lba: u64) -> Self {
+        Self { response_code: 0x70, deferred: false, sense_key: SK_MEDIUM_ERROR, asc: 0x11, ascq: 0x05, info: Some(lba), progress: None }
+    }
+
     /// Decode fixed-format (`0x70`/`0x71`) or descriptor-format (`0x72`/`0x73`) sense bytes.
     /// Returns `None` if `raw` is empty or does not start with a recognized response code.
     pub fn parse(raw: &[u8]) -> Option<Self> {

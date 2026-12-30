@@ -193,3 +193,10 @@ pub fn read_cd_audio(lba: i32, blocks: u32, with_c2: bool) -> [u8; 12] {
     let flags = if with_c2 { 0xFA } else { 0xF8 };
     [0xBE, 0x04, l0, l1, l2, l3, b0, b1, b2, flags, 0x00, 0x00]
 }
+
+/// `READ CD` of whole 2352-byte sectors of any type: sync, headers, user data and EDC/ECC.
+pub fn read_cd_raw(lba: u32, blocks: u32) -> [u8; 12] {
+    let [l0, l1, l2, l3] = lba.to_be_bytes();
+    let [_, b0, b1, b2] = blocks.to_be_bytes();
+    [0xBE, 0x00, l0, l1, l2, l3, b0, b1, b2, 0xF8, 0x00, 0x00]
+}

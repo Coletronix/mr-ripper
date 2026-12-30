@@ -36,6 +36,13 @@ const MAX_UA_RETRIES: usize = 4;
 const MAX_READY_RETRIES: usize = 12;
 const READY_RETRY_DELAY: Duration = Duration::from_millis(250);
 const SECTOR_RETRIES: usize = 3;
+/// Starts every raw data sector on a CD.
+const CD_SYNC: [u8; 12] = [0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0];
+
+/// Where the user data starts in a raw sector: mode 2 has a subheader first.
+fn raw_data(sector: &[u8; CD_SECTOR]) -> usize {
+    if sector[15] == 2 { 24 } else { 16 }
+}
 
 /// Data transfer direction of a SCSI command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +87,8 @@ pub struct ScsiDrive<T: ScsiTransport> {
     info: DriveInfo,
     sector_count: u64,
     c2_supported: Option<bool>,
+    /// This drive has reported success for a sector it could not read.
+    hides_errors: bool,
 }
 
 impl<T: ScsiTransport> ScsiDrive<T> {
@@ -91,6 +100,7 @@ impl<T: ScsiTransport> ScsiDrive<T> {
             info: DriveInfo { path, mount_point, ..Default::default() },
             sector_count: 0,
             c2_supported: None,
+            hides_errors: false,
         };
 
         if let Ok(inq) = drive.inquiry() {
@@ -481,16 +491,82 @@ impl<T: ScsiTransport> ScsiDrive<T> {
         let blocks = buf.len() / SECTOR;
         let lba32 = u32::try_from(lba)
             .map_err(|_| Error::other(format!("sector LBA {lba} exceeds 32-bit MMC range")))?;
-        if let Ok(blocks16) = u16::try_from(blocks) {
+        let result = if let Ok(blocks16) = u16::try_from(blocks) {
             let cdb = cdb::read_10(lba32, blocks16);
-            self.exec_raw(&cdb, DataDirection::FromDevice, buf, DEFAULT_TIMEOUT)
+            self.exec_raw(&cdb, DataDirection::FromDevice, buf, DEFAULT_TIMEOUT)?
         } else {
             let cdb = cdb::read_12(lba32, blocks as u32);
-            self.exec_raw(&cdb, DataDirection::FromDevice, buf, DEFAULT_TIMEOUT)
+            self.exec_raw(&cdb, DataDirection::FromDevice, buf, DEFAULT_TIMEOUT)?
+        };
+        if matches!(result, ExecResult::Ok(n) if n >= buf.len())
+            && let Some(bad) = self.silent_failure(lba32, buf)?
+        {
+            debug!("sector {bad} came back blank without an error");
+            self.hides_errors = true;
+            return Ok(ExecResult::CheckCondition(Some(SenseData::unreadable(bad.into()))));
         }
+        Ok(result)
+    }
+
+    /// Finds a CD sector that could not be read although the command reported success.
+    ///
+    /// Some drive and kernel combinations drop the error and hand back zeros for the bad sector
+    /// and everything after it in the same transfer. A sector that really was read has its sync
+    /// pattern in a raw read, so blank sectors at the end of a transfer are checked that way.
+    fn silent_failure(&mut self, lba: u32, buf: &[u8]) -> Result<Option<u32>> {
+        let sectors = buf.as_chunks::<SECTOR>().0;
+        let blank = sectors.iter().rev().take_while(|s| s.iter().all(|&b| b == 0)).count();
+        if blank == 0 || !matches!(self.profile(), Ok(MediaProfile::CdRom | MediaProfile::CdR | MediaProfile::CdRw)) {
+            return Ok(None);
+        }
+        let mut at = lba + (sectors.len() - blank) as u32;
+        let end = lba + sectors.len() as u32;
+        let most = (self.transport.max_transfer_bytes() / CD_SECTOR).max(1) as u32;
+        let mut raw = vec![0; most.min(end - at) as usize * CD_SECTOR];
+        while at < end {
+            let count = most.min(end - at);
+            let raw = &mut raw[..count as usize * CD_SECTOR];
+            raw.fill(0);
+            match self.exec_raw(&cdb::read_cd_raw(at, count), DataDirection::FromDevice, raw, DEFAULT_TIMEOUT)? {
+                ExecResult::Ok(n) if n >= raw.len() => {}
+                ExecResult::CheckCondition(Some(sense)) if sense.is_medium_or_read_error() => return Ok(Some(at)),
+                // A drive that cannot do raw reads leaves nothing to compare with.
+                _ => return Ok(None),
+            }
+            for (index, sector) in raw.as_chunks::<CD_SECTOR>().0.iter().enumerate() {
+                let data = raw_data(sector);
+                if !sector.starts_with(&CD_SYNC) || sector[data..data + SECTOR].iter().any(|&b| b != 0) {
+                    return Ok(Some(at + index as u32));
+                }
+            }
+            at += count;
+        }
+        Ok(None)
+    }
+
+    /// The data of one CD sector from a raw read, which shows by itself whether the sector was
+    /// read. `None` if the drive has no answer that way.
+    fn read_verified_sector(&mut self, lba: u64, sector_buf: &mut [u8]) -> Result<Option<()>> {
+        let Ok(lba32) = u32::try_from(lba) else { return Ok(None) };
+        let unreadable = || Error::BadSector { lba, reason: SenseData::unreadable(lba).to_string() };
+        let mut raw = [0; CD_SECTOR];
+        match self.exec_raw(&cdb::read_cd_raw(lba32, 1), DataDirection::FromDevice, &mut raw, DEFAULT_TIMEOUT)? {
+            ExecResult::Ok(n) if n >= raw.len() => {}
+            ExecResult::CheckCondition(Some(sense)) if sense.is_medium_or_read_error() => return Err(unreadable()),
+            _ => return Ok(None),
+        }
+        if !raw.starts_with(&CD_SYNC) {
+            return Err(unreadable());
+        }
+        sector_buf.copy_from_slice(&raw[raw_data(&raw)..][..SECTOR]);
+        Ok(Some(()))
     }
 
     fn read_single_sector_with_retries(&mut self, lba: u64, sector_buf: &mut [u8]) -> Result<()> {
+        // Each failure takes the drive seconds of its own retries, so one command has to do.
+        if self.hides_errors && self.read_verified_sector(lba, sector_buf)?.is_some() {
+            return Ok(());
+        }
         let mut last_reason = String::new();
         for attempt in 0..=SECTOR_RETRIES {
             match self.read_blocks_once(lba, sector_buf)? {
@@ -573,6 +649,10 @@ impl<T: ScsiTransport> SectorReader for ScsiDrive<T> {
 
         let max_sectors = (self.transport.max_transfer_bytes() / SECTOR).max(1);
         let max_bytes = max_sectors * SECTOR;
+
+        if total_sectors == 1 && self.hides_errors {
+            return self.read_single_sector_with_retries(lba, buf);
+        }
 
         let mut offset = 0;
         let mut cur_lba = lba;
