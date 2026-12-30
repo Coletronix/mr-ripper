@@ -512,6 +512,49 @@ fn unit_attention_retries_and_sector_chunking_isolates_bad_sector() {
     assert!(buf[2 * SECTOR..3 * SECTOR].iter().all(|&b| b == 0x33));
 }
 
+/// A CD whose drive answers every read with success, but with zeros from the first bad sector on.
+fn push_lying_reads(drive: &mut ScsiDrive<MockTransport>, bad: u32, times: usize) {
+    for _ in 0..times {
+        drive.transport_mut().push(move |cdb, _, buf| {
+            buf.fill(0);
+            let lba = u32::from_be_bytes(cdb[2..6].try_into().unwrap());
+            if cdb[0] == 0x46 {
+                buf.copy_from_slice(&synthetic_config(0x0008, true)[..buf.len()]);
+            } else {
+                let raw = cdb[0] == 0xBE;
+                for (i, sector) in buf.chunks_exact_mut(if raw { CD_SECTOR } else { SECTOR }).enumerate() {
+                    let at = lba + i as u32;
+                    if at == bad {
+                        break;
+                    }
+                    // Sector 13 is blank on the disc itself.
+                    let fill = if at == 13 { 0 } else { at as u8 };
+                    if raw {
+                        sector[..12].copy_from_slice(&CD_SYNC);
+                        sector[15] = 1;
+                        sector[16..16 + SECTOR].fill(fill);
+                    } else {
+                        sector.fill(fill);
+                    }
+                }
+            }
+            Ok(ScsiResponse { status: STATUS_GOOD, sense: Vec::new(), transferred: buf.len() })
+        });
+    }
+}
+
+#[test]
+fn zeros_reported_as_success_are_still_a_bad_sector() {
+    let mut drive = init_mock_drive(0x0008, true, Some(100), 64 * 1024);
+    push_lying_reads(&mut drive, 11, 40);
+    let mut buf = vec![0u8; 4 * SECTOR];
+    assert!(matches!(drive.read_sectors(10, &mut buf), Err(Error::BadSector { lba: 11, .. })));
+    // The neighbours can still be read, including the one that really is blank.
+    let mut buf = vec![9u8; 2 * SECTOR];
+    drive.read_sectors(12, &mut buf).unwrap();
+    assert_eq!((buf[0], buf[SECTOR]), (12, 0));
+}
+
 #[test]
 fn read_sectors_reports_css_protected_without_wasting_retries() {
     let mut drive = init_mock_drive(0x0010, false, Some(100), 64 * 1024);

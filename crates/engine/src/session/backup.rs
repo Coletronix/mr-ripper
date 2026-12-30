@@ -12,15 +12,15 @@ const CHUNK: u64 = 128;
 /// A disc this damaged is better cleaned and tried again than copied with holes.
 const MAX_BAD: u64 = 20_000;
 
-/// Copies every sector, zeroing the ones that cannot be read. Returns how many those were.
-pub(super) fn image(reader: &mut dyn SectorReader, out: &mut dyn Write, sink: &dyn EventSink, cancel: &CancelToken) -> Result<u64> {
+/// Copies every sector, zeroing the ones that cannot be read. Returns which those were.
+pub(super) fn image(reader: &mut dyn SectorReader, out: &mut dyn Write, sink: &dyn EventSink, cancel: &CancelToken) -> Result<Vec<u64>> {
     let total = reader.sector_count();
     if total == 0 {
         return Err(Error::other("disc reported 0 readable sectors; cannot create an ISO image"));
     }
     let mut buffer = vec![0; CHUNK as usize * SECTOR];
     let mut meter = Meter::new();
-    let mut bad = 0;
+    let mut bad = Vec::new();
     let mut lba = 0;
     while lba < total {
         cancel.check()?;
@@ -34,7 +34,8 @@ pub(super) fn image(reader: &mut dyn SectorReader, out: &mut dyn Write, sink: &d
                     cancel.check()?;
                     let at = lba + index as u64;
                     let mut recovered = false;
-                    for _ in 0..3 {
+                    // Copy-protected discs have hundreds of deliberate errors, which no retry gets past.
+                    for _ in 0..if bad.len() < 50 { 3 } else { 1 } {
                         match reader.read_sectors(at, sector) {
                             Ok(()) => {
                                 recovered = true;
@@ -47,8 +48,8 @@ pub(super) fn image(reader: &mut dyn SectorReader, out: &mut dyn Write, sink: &d
                     sink.send(Event::SectorIssue { lba: at, count: 1, recovered });
                     if !recovered {
                         sector.fill(0);
-                        bad += 1;
-                        if bad > MAX_BAD {
+                        bad.push(at);
+                        if bad.len() as u64 > MAX_BAD {
                             return Err(Error::BadSector { lba: at, reason: "too much of the disc cannot be read; clean it and try again".into() });
                         }
                     }
@@ -83,8 +84,8 @@ fn copy_sectors_to_iso(context: &Context<'_>, source: &mut dyn SectorReader, nam
             "incomplete ISO image: wrote {part_bytes} bytes, expected {expected_bytes} bytes"
         )));
     }
-    if bad > 0 {
-        job.warn(&format!("{bad} sectors could not be read and are blank in the copy"));
+    if !bad.is_empty() {
+        job.warn(&format!("{} sectors could not be read and are blank in the copy", bad.len()));
     }
     let path = finish_file(&part, &job.spec.out_dir.join(format!("{name}.iso")))?;
     crate::game::sync_dir(&job.spec.out_dir);
@@ -312,7 +313,7 @@ mod tests {
             }
         };
         let mut out = Vec::new();
-        assert_eq!(image(&mut Scratched, &mut out, &sink, &CancelToken::new()).unwrap(), 1);
+        assert_eq!(image(&mut Scratched, &mut out, &sink, &CancelToken::new()).unwrap(), [200]);
         assert_eq!(out.len(), 300 * SECTOR);
         assert_eq!((out[199 * SECTOR], out[200 * SECTOR], out[201 * SECTOR]), (199, 0, 201));
         assert_eq!(*issues.lock().unwrap(), [200]);

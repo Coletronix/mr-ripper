@@ -538,6 +538,15 @@ pub fn slugify(name: &str) -> String {
     if trimmed.is_empty() { "game".into() } else { trimmed.to_owned() }
 }
 
+/// Lists the sectors of the disc that cannot be read, which the ISO itself has no way to show.
+/// Copy protection such as SafeDisc looks for exactly these errors.
+pub const BAD_SECTORS_FILE: &str = "bad-sectors.txt";
+
+/// One `first last` pair per line for a sorted list of sectors.
+pub fn sector_ranges(sectors: &[u64]) -> String {
+    sectors.chunk_by(|a, b| a + 1 == *b).map(|run| format!("{} {}\n", run[0], run[run.len() - 1])).collect()
+}
+
 /// Manifest written into `<game_dir>/game.json` and read by `play.sh` and `Play.ps1`.
 #[derive(Serialize)]
 struct Manifest<'a> {
@@ -1475,6 +1484,12 @@ mod tests {
         buf[60..64].copy_from_slice(&64u32.to_le_bytes());
         buf[64..68].copy_from_slice(b"PE\0\0");
         buf
+    }
+
+    #[test]
+    fn unreadable_sectors_are_listed_as_ranges() {
+        assert_eq!(sector_ranges(&[811, 812, 854, 10_160]), "811 812\n854 854\n10160 10160\n");
+        assert_eq!(sector_ranges(&[]), "");
     }
 
     #[test]

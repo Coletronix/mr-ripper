@@ -99,8 +99,12 @@ fn run_inner(
         let mut out = BufWriter::with_capacity(1 << 20, File::create(&part)?);
         let bad = backup::image(&mut *source, &mut out, job, &job.cancel)?;
         out.into_inner().map_err(|e| Error::Io(e.into_error()))?.sync_all()?;
-        if bad > 0 {
-            job.warn(&format!("{bad} sectors could not be read and are blank in the copy"));
+        if !bad.is_empty() {
+            job.warn(&format!("{} sectors could not be read and are blank in the copy; copy protection does this on purpose", bad.len()));
+            let list = out_dir.join(game::BAD_SECTORS_FILE);
+            let text = game::sector_ranges(&bad);
+            std::fs::write(&list, &text)?;
+            job.send(Event::FileWritten { path: list, bytes: text.len() as u64 });
         }
         let iso_name = format!("{safe_name}.iso");
         let final_iso = out_dir.join(&iso_name);
