@@ -5,6 +5,7 @@ use crate::kit::{self, card, dim, notice};
 use crate::state::TabState;
 use crate::theme::{self, t};
 use eframe::egui::{self, Ui};
+#[cfg(target_os = "linux")]
 use mrr_core::GamePlatform;
 use mrr_engine::settings::GameFormat;
 
