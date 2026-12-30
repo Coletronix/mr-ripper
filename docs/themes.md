@@ -17,7 +17,9 @@ can also include pictures — frames, monitor bezels, backgrounds, ornaments and
 
 - **Settings → General → Theme** shows all built-in and custom themes as live previews, with:
   - **Import Theme…**: adds a `.json` theme file or a `.zip` of theme files (and their pictures)
-    and switches to it right away.
+    and switches to it right away. **WAVEStorm (`wavestorm-theme/1`) theme `.json` files and `.zip`
+    packs are also accepted** and automatically translated into native `mr-ripper-theme/1` themes
+    on import.
   - **Export…**: saves the selected theme as a standalone `.json` file (pictures and any chained
     custom parents folded in) — a great starting point for your own theme.
   - **Remove**: removes the selected custom theme.

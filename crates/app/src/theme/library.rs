@@ -449,10 +449,13 @@ pub fn import(name: &str, bytes: &[u8]) -> Result<Vec<String>, String> {
     let mut files = Vec::new();
     for (n, text) in texts {
         let mut text = text.trim_start_matches('\u{feff}').to_string();
+        let translated = text.contains(file::WAVESTORM_FORMAT);
         let mut f = file::parse(&text).map_err(|e| format!("{n}: {e}"))?;
         if let Some(t) = embed(&n, &mut f, &pictures)? {
             f = file::parse(&t).map_err(|e| format!("{n}: {e}"))?;
             text = t;
+        } else if translated {
+            text = file::to_text(&f);
         }
         if is_builtin(&f.id) {
             return Err(format!(
@@ -797,6 +800,48 @@ pub(crate) mod tests {
             let path = std::path::PathBuf::from(format!("{}/{root}crt-arcade.json", env!("CARGO_MANIFEST_DIR")));
             assert_eq!(import_file(&path).unwrap(), ["crt-arcade"]);
             assert!(decor("crt-arcade").unwrap().is_some());
+        });
+    }
+
+    #[test]
+    fn wavestorm_zip_imports_as_native_theme() {
+        fresh(|| {
+            let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6" fill="#ff4fa8"/></svg>"##;
+            let ws_json = br##"{
+                "format": "wavestorm-theme/1",
+                "name": "Pink Sparkle",
+                "extends": "glass",
+                "dark": false,
+                "colors": { "face": "#ff8cc6", "canvas": "#ffd6ea", "chart_bg": "#fff0f7", "select": "#e6007e", "text": "#4a0630" },
+                "decor": {
+                    "window": { "image": "pictures/rhinestones.svg", "slice": 4, "width": 8, "outset": 6 },
+                    "backdrop": { "image": "pictures/quilt.svg" },
+                    "ornaments": [{ "image": "pictures/flower.svg", "on": "canvas", "at": "bottom-right", "size": 40 }],
+                    "nodes": { "subcat": { "image": "pictures/gem-pink.svg" } },
+                    "icons": { "help": "pictures/icons/help.svg" }
+                }
+            }"##;
+            let pack = zip_store(&[
+                ("pink-sparkle.json", &ws_json[..]),
+                ("pictures/rhinestones.svg", &svg[..]),
+                ("pictures/quilt.svg", &svg[..]),
+                ("pictures/flower.svg", &svg[..]),
+                ("pictures/gem-pink.svg", &svg[..]),
+                ("pictures/icons/help.svg", &svg[..]),
+            ]);
+            assert_eq!(import("fun.zip", &pack).unwrap(), ["pink-sparkle"]);
+            let t = tokens("pink-sparkle").unwrap();
+            assert!(!t.dark);
+            assert_eq!(t.side, eframe::egui::Color32::from_rgb(0xff, 0x8c, 0xc6));
+            assert_eq!(t.accent, eframe::egui::Color32::from_rgb(0xe6, 0x00, 0x7e));
+            assert!(decor("pink-sparkle").unwrap().is_some());
+            // Stored/exported theme is standalone native mr-ripper-theme/1 JSON with SVGs embedded.
+            let (_, exported) = export("pink-sparkle").unwrap();
+            assert!(exported.contains(file::FORMAT));
+            let parsed = file::parse(&exported).unwrap();
+            assert!(parsed.images.contains_key("pictures/rhinestones.svg"));
+            assert!(parsed.images.contains_key("pictures/gem-pink.svg"));
+            assert!(!parsed.images.contains_key("pictures/icons/help.svg"));
         });
     }
 

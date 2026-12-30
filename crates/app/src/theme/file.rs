@@ -21,6 +21,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The `format` tag of a theme file.
 pub const FORMAT: &str = "mr-ripper-theme/1";
+/// WAVEStorm themes can also be imported directly and are translated automatically.
+pub const WAVESTORM_FORMAT: &str = "wavestorm-theme/1";
 /// Hostile-input caps: file size (pictures included), name length, label length, inheritance depth.
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_NAME: usize = 80;
@@ -126,13 +128,19 @@ pub fn parse(text: &str) -> Result<ThemeFile, String> {
         return Err(format!("The theme file is larger than {} KB.", MAX_BYTES / 1024));
     }
     let v: Value = serde_json::from_str(text).map_err(|e| format!("This is not a theme file: {e}"))?;
-    if !v.get("format").and_then(Value::as_str).is_some_and(|f| f.starts_with("mr-ripper-theme/")) {
-        return Err(format!("This is not a theme file (it needs \"format\": \"{FORMAT}\")."));
-    }
-    let mut f: ThemeFile = serde_json::from_value(v).map_err(|e| format!("Theme file: {e}"))?;
-    if f.format != FORMAT {
-        return Err(format!("The theme is {}, made for a newer Mr. Ripper (this one reads {FORMAT}).", f.format));
-    }
+    let format = v.get("format").and_then(Value::as_str).unwrap_or("");
+    let mut f: ThemeFile = if format == WAVESTORM_FORMAT {
+        translate_wavestorm(v)?
+    } else if format.starts_with("wavestorm-theme/") {
+        return Err(format!("The theme is {format}, made for a newer WAVEStorm (this one reads {WAVESTORM_FORMAT})."));
+    } else if format.starts_with("mr-ripper-theme/") {
+        if format != FORMAT {
+            return Err(format!("The theme is {format}, made for a newer Mr. Ripper (this one reads {FORMAT})."));
+        }
+        serde_json::from_value(v).map_err(|e| format!("Theme file: {e}"))?
+    } else {
+        return Err(format!("This is not a theme file (it needs \"format\": \"{FORMAT}\" or \"{WAVESTORM_FORMAT}\")."));
+    };
     f.name = f.name.trim().to_string();
     if f.name.is_empty() || f.name.chars().count() > MAX_NAME {
         return Err(format!("A theme needs a name of 1 to {MAX_NAME} characters."));
@@ -227,6 +235,243 @@ pub fn parse_color(s: &str) -> Option<Color32> {
         8 => Some(Color32::from_rgba_unmultiplied(byte(0)?, byte(2)?, byte(4)?, byte(6)?)),
         _ => None,
     }
+}
+
+/// Translates a `wavestorm-theme/1` JSON document into a native `mr-ripper-theme/1` [`ThemeFile`].
+fn translate_wavestorm(v: Value) -> Result<ThemeFile, String> {
+    let obj = v.as_object().ok_or("WAVEStorm theme must be a JSON object")?;
+    let str_field = |k: &str| obj.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+    let name = str_field("name");
+    let id = str_field("id");
+    let description = str_field("description");
+    let author = str_field("author");
+    let raw_extends = obj.get("extends").and_then(Value::as_str);
+    let builtin_ws = matches!(raw_extends, None | Some("classic" | "modern" | "modern-dark" | "glass"));
+    let default_dark = matches!(raw_extends, Some("modern-dark" | "glass"));
+    let dark = obj.get("dark").and_then(Value::as_bool).unwrap_or(default_dark);
+    let extends = if builtin_ws {
+        Some(if dark { "dark" } else { "light" }.to_owned())
+    } else {
+        raw_extends.map(str::to_owned)
+    };
+
+    // Shape, spacing, text
+    let mut shape = Map::new();
+    if let Some(ws_shape) = obj.get("shape").and_then(Value::as_object) {
+        for key in ["bevel", "radius", "window_radius", "menu_radius", "window_shadow", "popup_shadow"] {
+            if let Some(val) = ws_shape.get(key) {
+                shape.insert(key.to_owned(), val.clone());
+            }
+        }
+        if let Some(r) = ws_shape.get("radius").and_then(Value::as_u64) {
+            shape.insert("panel_radius".to_owned(), Value::from(r.min(14)));
+        }
+    }
+    if matches!(raw_extends, None | Some("classic")) && !shape.contains_key("bevel") {
+        shape.insert("bevel".to_owned(), Value::Bool(true));
+    }
+    let mut spacing = Map::new();
+    if let Some(ws_sp) = obj.get("spacing").and_then(Value::as_object) {
+        for key in ["item", "button_padding", "menu_margin"] {
+            if let Some(val) = ws_sp.get(key) {
+                spacing.insert(key.to_owned(), val.clone());
+            }
+        }
+        if let Some(h) = ws_sp.get("interact_height").and_then(Value::as_f64) {
+            shape.insert("control_height".to_owned(), Value::from(h.clamp(24.0, 44.0)));
+        }
+    }
+    let mut text = Map::new();
+    if let Some(ws_txt) = obj.get("text").and_then(Value::as_object) {
+        for key in ["body", "button", "small", "monospace", "heading"] {
+            if let Some(val) = ws_txt.get(key) {
+                text.insert(key.to_owned(), val.clone());
+            }
+        }
+    }
+
+    // Resolve WAVEStorm colour values (including local @ref and *fade) and map to Mr. Ripper keys.
+    let ws_raw: BTreeMap<String, Value> = obj
+        .get("colors")
+        .and_then(Value::as_object)
+        .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default();
+    let resolve_ws = |key: &str| -> Option<Color32> {
+        let mut cur = key.to_owned();
+        let mut fade = 1.0f32;
+        let mut seen = BTreeSet::new();
+        loop {
+            if !seen.insert(cur.clone()) {
+                return None;
+            }
+            let s = match ws_raw.get(&cur)? {
+                Value::String(s) => s.as_str(),
+                Value::Array(items) => items.first()?.as_str()?,
+                _ => return None,
+            };
+            match Term::parse(s).ok()? {
+                Term::Literal(c, k) => {
+                    let f = fade * k;
+                    return Some(if (f - 1.0).abs() < 1e-4 { c } else { c.gamma_multiply(f) });
+                }
+                Term::Ref(next, _, k) => {
+                    fade *= k;
+                    cur = next;
+                }
+            }
+        }
+    };
+    let over = |fg: Color32, bg: Color32| -> Color32 {
+        let [fr, fg_c, fb, fa] = fg.to_srgba_unmultiplied();
+        if fa == 255 {
+            return fg;
+        }
+        let a = f32::from(fa) / 255.0;
+        let [br, bg_c, bb, _] = bg.to_srgba_unmultiplied();
+        let ch = |f: u8, b: u8| (f32::from(f) * a + f32::from(b) * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+        Color32::from_rgb(ch(fr, br), ch(fg_c, bg_c), ch(fb, bb))
+    };
+    let opaque = |k: &str| resolve_ws(k).filter(|c| c.to_srgba_unmultiplied()[3] >= 200);
+    let mut colors = BTreeMap::new();
+    let mut put = |k: &str, c: Color32| {
+        colors.insert(k.to_owned(), Value::String(color_hex(c)));
+    };
+    let fallback_bg = if dark { Color32::from_rgb(0x1a, 0x1a, 0x1d) } else { Color32::from_rgb(0xf6, 0xf6, 0xf8) };
+    let face = opaque("face").or_else(|| resolve_ws("face").map(|c| over(c, fallback_bg)));
+    let base = opaque("canvas").or(face);
+    let panel = opaque("chart_bg").or(face).or_else(|| opaque("light"));
+    let raised = opaque("light").or(face);
+    if let Some(c) = face { put("side", c); }
+    if let Some(c) = base { put("base", c); }
+    if let Some(c) = panel { put("panel", c); }
+    if let Some(c) = raised { put("raised", c); }
+    if let Some(c) = opaque("field") { put("field", c); }
+    let panel_bg = panel.unwrap_or(fallback_bg);
+    if let Some(c) = opaque("widget_hover_fill").or(raised) {
+        put("hover", c);
+    }
+    if let Some(c) = opaque("window_line")
+        .or_else(|| opaque("legend_line"))
+        .or_else(|| opaque("shadow"))
+        .or_else(|| opaque("grid"))
+        .or_else(|| resolve_ws("shadow").map(|c| over(c, panel_bg)))
+    {
+        put("border", c);
+    }
+    if let Some(c) = opaque("grid")
+        .or_else(|| opaque("legend_line"))
+        .or_else(|| opaque("shadow"))
+        .or_else(|| opaque("window_line"))
+    {
+        put("field_border", c);
+    }
+    if let Some(c) = opaque("text") { put("text", c); }
+    if let Some(c) = opaque("text_dim") { put("dim", c); }
+    let accent = opaque("select").or_else(|| opaque("arrow"));
+    if let Some(ac) = accent {
+        put("accent", ac);
+        put("accent_soft", super::mix(panel_bg, ac, if dark { 0.30 } else { 0.20 }));
+        let on_accent = opaque("select_text").unwrap_or_else(|| {
+            let [r, g, b, _] = ac.to_srgba_unmultiplied();
+            let lum = 0.2126 * (f32::from(r) / 255.0).powf(2.2)
+                + 0.7152 * (f32::from(g) / 255.0).powf(2.2)
+                + 0.0722 * (f32::from(b) / 255.0).powf(2.2);
+            if lum > 0.29 { Color32::from_rgb(0x10, 0x14, 0x18) } else { Color32::WHITE }
+        });
+        put("on_accent", on_accent);
+    }
+    if let Some(c) = opaque("hyperlink").or_else(|| opaque("arrow")).or(accent) {
+        put("accent_ink", c);
+    }
+    if let Some(c) = opaque("warning") { put("warning", c); }
+    if let Some(c) = opaque("error") { put("error", c); }
+    if let Some(c) = opaque("window_line").or(accent) { put("highlight_edge", c); }
+    if let Some(c) = resolve_ws("window_shadow_color") { put("window_shadow_color", c); }
+    if let Some(c) = resolve_ws("popup_shadow_color") { put("popup_shadow_color", c); }
+
+    // Map WAVEStorm decor hooks to Mr. Ripper decor hooks.
+    let mut decor = Map::new();
+    if let Some(ws_decor) = obj.get("decor").and_then(Value::as_object) {
+        let clamp_frame = |val: &Value, max_outset: f64| -> Option<Value> {
+            let mut m = val.as_object()?.clone();
+            if let Some(o) = m.get("outset").and_then(Value::as_f64) {
+                m.insert("outset".to_owned(), Value::from(o.min(max_outset)));
+            }
+            Some(Value::Object(m))
+        };
+        if let Some(w) = ws_decor.get("window").and_then(|v| clamp_frame(v, 0.0)) {
+            decor.insert("window".to_owned(), w);
+        }
+        if let Some(p) = ws_decor.get("panel").and_then(|v| clamp_frame(v, 3.0)) {
+            decor.insert("panel".to_owned(), p);
+        }
+        if let Some(b) = ws_decor.get("button").and_then(|v| clamp_frame(v, 2.0)) {
+            decor.insert("button".to_owned(), b);
+        }
+        if let Some(bg) = ws_decor.get("backdrop").filter(|v| v.is_object()) {
+            decor.insert("backdrop".to_owned(), bg.clone());
+            if let Some(canvas) = ws_decor.get("canvas").and_then(Value::as_object) {
+                let mut side = canvas.clone();
+                let op = side.get("opacity").and_then(Value::as_f64).unwrap_or(0.3).min(0.30);
+                side.insert("opacity".to_owned(), Value::from(op));
+                decor.insert("sidebar".to_owned(), Value::Object(side));
+            }
+        } else if let Some(canvas) = ws_decor.get("canvas").filter(|v| v.is_object()) {
+            decor.insert("backdrop".to_owned(), canvas.clone());
+        }
+        if let Some(ornaments) = ws_decor.get("ornaments").and_then(Value::as_array) {
+            let mut mapped = Vec::new();
+            for item in ornaments {
+                let Some(mut m) = item.as_object().cloned() else { continue };
+                match m.get("on").and_then(Value::as_str) {
+                    Some("canvas") => {
+                        m.insert("on".to_owned(), Value::String("page".to_owned()));
+                    }
+                    Some("window" | "panel" | "sidebar" | "page" | "top-bar" | "bottom-bar") => {}
+                    _ => continue,
+                }
+                mapped.push(Value::Object(m));
+            }
+            if !mapped.is_empty() {
+                decor.insert("ornaments".to_owned(), Value::Array(mapped));
+            }
+        }
+        if let Some(nodes) = ws_decor.get("nodes").and_then(Value::as_object) {
+            let pick = ["subcat", "pond", "reach", "link", "catch_basin"]
+                .into_iter()
+                .find_map(|k| nodes.get(k).and_then(Value::as_object))
+                .or_else(|| nodes.values().find_map(Value::as_object));
+            if let Some(art) = pick {
+                let mut disc = art.clone();
+                let op = disc.get("opacity").and_then(Value::as_f64).unwrap_or(0.85).min(0.90);
+                disc.insert("opacity".to_owned(), Value::from(op));
+                decor.insert("disc".to_owned(), Value::Object(disc));
+            }
+        }
+    }
+
+    let images: BTreeMap<String, String> = obj
+        .get("images")
+        .and_then(Value::as_object)
+        .map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect())
+        .unwrap_or_default();
+
+    Ok(ThemeFile {
+        format: FORMAT.to_owned(),
+        id,
+        name,
+        extends,
+        description,
+        author,
+        dark: Some(dark),
+        shape,
+        spacing,
+        text,
+        colors,
+        labels: BTreeMap::new(),
+        decor,
+        images,
+    })
 }
 
 /// `#rrggbb`, or `#rrggbbaa` when translucent.
@@ -544,6 +789,60 @@ mod tests {
         assert_eq!(files[1].unknown_labels(), ["future_button"]);
         assert!(resolve("future", &lookup(&files)).is_ok());
         assert_eq!(resolve_labels("future", &lookup(&files)).unwrap(), Labels::standard());
+    }
+
+    #[test]
+    fn wavestorm_themes_translate_cleanly() {
+        let ws = r##"{
+            "format": "wavestorm-theme/1",
+            "name": "Bedazzled Pink",
+            "extends": "glass",
+            "description": "Hot pink and gold.",
+            "dark": false,
+            "lighting": { "shade": 0.45, "sheen": 1.4 },
+            "shape": { "radius": 12, "window_radius": 22 },
+            "colors": {
+                "face": "#ff8cc6",
+                "light": "#ffc2e0",
+                "canvas": "#ffd6ea",
+                "chart_bg": "#fff0f7",
+                "field": "#ffe4f1",
+                "text": "#4a0630",
+                "text_dim": "#7d1450",
+                "select": "#e6007e",
+                "select_text": "#ffffff",
+                "hyperlink": "#c2006b",
+                "window_line": "#f2c94c",
+                "subcat": ["#ff1f8f29", "#ff1f8f"]
+            },
+            "decor": {
+                "window": { "image": "pictures/rhinestones.svg", "slice": 16, "width": 15, "outset": 7 },
+                "backdrop": { "image": "pictures/quilt.svg", "scale": 1.5 },
+                "ornaments": [{ "image": "pictures/flower.svg", "on": "canvas", "at": "bottom-right", "size": 100 }],
+                "nodes": { "subcat": { "image": "pictures/gem-pink.svg" } },
+                "icons": { "help": "pictures/icons/help.svg" }
+            }
+        }"##;
+        let f = parse(ws).unwrap();
+        assert_eq!(f.format, FORMAT);
+        assert_eq!(f.id, "bedazzled-pink");
+        assert_eq!(f.extends.as_deref(), Some("light"));
+        assert_eq!(f.dark, Some(false));
+        assert_eq!(f.colors["side"], "#ff8cc6");
+        assert_eq!(f.colors["base"], "#ffd6ea");
+        assert_eq!(f.colors["panel"], "#fff0f7");
+        assert_eq!(f.colors["accent"], "#e6007e");
+        assert_eq!(f.colors["border"], "#f2c94c");
+        // Outset on outer OS window is clamped <= 0 so frames remain visible inside the viewport.
+        assert_eq!(f.decor["window"]["outset"], 0.0);
+        // Canvas ornament maps to page ornament, node art maps to disc, icons dropped cleanly.
+        assert_eq!(f.decor["ornaments"][0]["on"], "page");
+        assert_eq!(f.decor["disc"]["image"], "pictures/gem-pink.svg");
+        assert!(f.decor.get("icons").is_none());
+
+        // Newer WAVEStorm format is rejected with a clear message.
+        let e = parse(r#"{"format":"wavestorm-theme/2","name":"x"}"#).unwrap_err();
+        assert!(e.contains("newer WAVEStorm"), "{e}");
     }
 
     #[test]

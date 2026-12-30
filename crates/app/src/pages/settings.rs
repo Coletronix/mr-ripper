@@ -281,7 +281,7 @@ fn appearance(app: &mut App, ui: &mut Ui) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         if kit::button(ui, icons::PLUS, "Import Theme…")
-            .on_hover_text("Add a theme file (.json) or a .zip of theme files and pictures, and switch to it")
+            .on_hover_text("Add a Mr. Ripper or WAVEStorm theme file (.json) or .zip pack, and switch to it")
             .clicked()
         {
             app.state.pick_theme_import();
