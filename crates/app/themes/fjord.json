@@ -1,0 +1,23 @@
+{
+  "format": "mr-ripper-theme/1",
+  "id": "fjord",
+  "name": "Fjord",
+  "extends": "dark",
+  "description": "Nordic deep slate-blue with sea-glass teal accents.",
+  "colors": {
+    "side": "#0e1c23",
+    "base": "#13252d",
+    "panel": "#1a303a",
+    "raised": "#213b46",
+    "border": "#2f4e5b",
+    "field": "#0f1f27",
+    "field_border": "#42626f",
+    "hover": "#274450",
+    "text": "#e2eff2",
+    "dim": "#97b2bb",
+    "accent": "#35c2b3",
+    "accent_soft": "#17504a",
+    "accent_ink": "#9cebe1",
+    "on_accent": "#04211e"
+  }
+}

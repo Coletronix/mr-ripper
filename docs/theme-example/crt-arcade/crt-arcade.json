@@ -1,0 +1,44 @@
+{
+  "format": "mr-ripper-theme/1",
+  "name": "CRT Arcade",
+  "extends": "dark",
+  "description": "Neon synthwave arcade deck with SVG grid backdrop, glowing frame and disc label.",
+  "author": "Mr. Ripper example",
+  "shape": {
+    "radius": 4,
+    "panel_radius": 6
+  },
+  "colors": {
+    "side": "#100c1e",
+    "base": "#161029",
+    "panel": "#1f1738",
+    "raised": "#2a204a",
+    "border": "#4a377a",
+    "field": "#0d0918",
+    "field_border": "#584094",
+    "hover": "#34275c",
+    "text": "#f2edff",
+    "dim": "#a898cc",
+    "accent": "#ff4fd8",
+    "accent_soft": "#4a1747",
+    "accent_ink": "#ff9ce8",
+    "on_accent": "#1c0519",
+    "good": "#3cf2b8",
+    "warning": "#ffc845",
+    "error": "#ff4f6d",
+    "highlight_edge": "#3cf2b8"
+  },
+  "labels": {
+    "rips": "Arcade Queue",
+    "rip_film": "Insert Coin & Rip!",
+    "about_tagline": "CRT Arcade example custom theme."
+  },
+  "decor": {
+    "panel": { "image": "pictures/frame.svg", "slice": 6, "width": 5, "outset": 1, "opacity": 0.6 },
+    "backdrop": { "image": "pictures/grid.svg", "scale": 1.25, "opacity": 0.25 },
+    "ornaments": [
+      { "image": "pictures/badge.svg", "on": "page", "at": "bottom-right", "size": 44, "offset": [-34, -124], "opacity": 0.45 }
+    ],
+    "disc": { "image": "pictures/disc.svg", "opacity": 0.35 }
+  }
+}

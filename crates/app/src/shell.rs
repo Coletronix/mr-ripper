@@ -35,8 +35,23 @@ fn item(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, item: &Item<'_>
     let response = ui.interact(rect, ui.scope_id().with(id), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, item.selected, item.title));
     let hot = response.hovered() || response.has_focus();
+    let sb = theme::is_spaceballs();
     if item.selected || hot {
-        ui.painter().rect_filled(rect, 8, if item.selected { tokens.accent_soft } else { tokens.hover });
+        let r = if sb { tokens.radius } else { 8 };
+        ui.painter().rect_filled(rect, r, if item.selected { tokens.accent_soft } else { tokens.hover });
+        if sb {
+            let stroke = if item.selected {
+                Stroke::new(1.5, tokens.highlight_edge)
+            } else {
+                Stroke::new(1.0, tokens.border)
+            };
+            ui.painter().rect_stroke(rect, r, stroke, StrokeKind::Inside);
+            if item.selected {
+                // Classic DVD-remote glowing selector arrow notch on the left edge.
+                let notch = Rect::from_min_size(pos2(rect.left() + 2.0, rect.top() + 6.0), vec2(3.5, rect.height() - 12.0));
+                ui.painter().rect_filled(notch, 1, tokens.accent);
+            }
+        }
     }
     let ink = if item.selected { tokens.accent_ink } else { tokens.text };
     let spot = pos2(rect.left() + 23.0, rect.center().y);
@@ -76,53 +91,120 @@ fn label(ui: &mut Ui, text: &str) {
 
 pub fn sidebar(app: &mut App, ui: &mut Ui, rect: Rect) {
     let tokens = t();
+    let lbl = theme::labels();
+    let sb = theme::is_spaceballs();
     ui.painter().rect_filled(rect, 0, tokens.side);
-    ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, tokens.border));
-    move_window(ui, Rect::from_min_size(rect.min, vec2(rect.width(), 54.0)), "side top");
+    theme::decor::sidebar(ui.painter(), rect);
+    ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(if sb { 1.5 } else { 1.0 }, tokens.border));
+    move_window(ui, Rect::from_min_size(rect.min, vec2(rect.width(), if sb { 66.0 } else { 54.0 })), "side top");
 
-    let left = rect.left() + if cfg!(target_os = "macos") { 84.0 } else { 18.0 };
-    let badge = Rect::from_min_size(pos2(left, rect.top() + 15.0), vec2(26.0, 26.0));
-    ui.painter().rect_filled(badge, 7, tokens.accent);
-    ui.painter().circle_stroke(badge.center(), 7.6, Stroke::new(2.0, tokens.on_accent));
-    ui.painter().circle_filled(badge.center(), 2.4, tokens.on_accent);
-    ui.painter().text(pos2(badge.right() + 10.0, badge.center().y), Align2::LEFT_CENTER, "Mr. Ripper", theme::semibold(15.0), tokens.text);
+    let left = rect.left() + if cfg!(target_os = "macos") { 84.0 } else if sb { 12.0 } else { 18.0 };
+    if sb {
+        // Vertical brushed-steel bevel highlight along sidebar seam.
+        ui.painter().vline(rect.right() - 2.0, rect.y_range(), Stroke::new(1.0, Color32::from_white_alpha(18)));
 
-    let inner = Rect::from_min_max(rect.min + vec2(10.0, 52.0), rect.max - vec2(11.0, 10.0));
+        // 1980s bolted brushed-metal & putty appliance faceplate.
+        let plate = Rect::from_min_max(pos2(left, rect.top() + 10.0), pos2(rect.right() - 12.0, rect.top() + 64.0));
+        let metal = Color32::from_rgb(0xd8, 0xd4, 0xc8);
+        let hi = Color32::from_rgb(0xf2, 0xef, 0xe6);
+        let sh = Color32::from_rgb(0x6e, 0x6a, 0x60);
+        let ink = Color32::from_rgb(0x16, 0x18, 0x1b);
+        let sb_red = tokens.highlight_edge;
+        let painter = ui.painter();
+        painter.rect_filled(plate, 3, metal);
+        // 3D machined plate bevel.
+        painter.hline(plate.x_range(), plate.top() + 0.5, Stroke::new(1.5, hi));
+        painter.vline(plate.left() + 0.5, plate.y_range(), Stroke::new(1.5, hi));
+        painter.hline(plate.x_range(), plate.bottom() - 0.5, Stroke::new(1.8, sh));
+        painter.vline(plate.right() - 0.5, plate.y_range(), Stroke::new(1.8, sh));
+        // Classic yellow/red racing stripe across bottom of faceplate.
+        let stripe = Rect::from_min_max(pos2(plate.left() + 4.0, plate.bottom() - 8.0), pos2(plate.right() - 4.0, plate.bottom() - 4.0));
+        painter.rect_filled(stripe, 1, sb_red);
+        painter.hline(stripe.x_range(), stripe.top() + 1.0, Stroke::new(1.5, tokens.accent));
+        // Four corner Phillips-head screws.
+        for corner in [
+            pos2(plate.left() + 6.5, plate.top() + 6.5),
+            pos2(plate.right() - 6.5, plate.top() + 6.5),
+            pos2(plate.left() + 6.5, plate.bottom() - 13.0),
+            pos2(plate.right() - 6.5, plate.bottom() - 13.0),
+        ] {
+            painter.circle_filled(corner, 2.3, Color32::from_rgb(0x9a, 0x96, 0x8c));
+            painter.circle_stroke(corner, 2.3, Stroke::new(0.7, sh));
+            painter.line_segment([corner - vec2(1.4, 0.0), corner + vec2(1.4, 0.0)], Stroke::new(0.7, ink));
+        }
+        // Mini recessed CRT disc emblem on left of faceplate.
+        let disc_badge = Rect::from_min_size(pos2(plate.left() + 13.0, plate.top() + 10.0), vec2(28.0, 28.0));
+        painter.rect(disc_badge, 3, Color32::from_rgb(0x08, 0x15, 0x0e), Stroke::new(1.2, Color32::from_rgb(0x2a, 0x33, 0x3d)), StrokeKind::Inside);
+        painter.circle_stroke(disc_badge.center(), 8.5, Stroke::new(1.8, tokens.good));
+        painter.circle_stroke(disc_badge.center(), 4.5, Stroke::new(0.8, tokens.good.gamma_multiply(0.5)));
+        painter.circle_filled(disc_badge.center(), 2.2, tokens.accent);
+        // Bold appliance title (elided to fit beside the LED) with offset shadow + subtitle.
+        let title_room = (plate.right() - 24.0 - (disc_badge.right() + 8.0)).max(40.0);
+        let title_shadow = elide(ui, &lbl.app_title, theme::semibold(15.5), sb_red, title_room);
+        let title_main = elide(ui, &lbl.app_title, theme::semibold(15.5), ink, title_room);
+        painter.galley(pos2(disc_badge.right() + 9.0, plate.top() + 18.0 - title_shadow.size().y * 0.5), title_shadow, sb_red);
+        painter.galley(pos2(disc_badge.right() + 8.0, plate.top() + 17.0 - title_main.size().y * 0.5), title_main, ink);
+        let sub = elide(ui, &lbl.app_subtitle, theme::mono(8.8), Color32::from_rgb(0x3f, 0x43, 0x4a), title_room + 10.0);
+        painter.galley(pos2(disc_badge.right() + 8.0, plate.top() + 34.0 - sub.size().y * 0.5), sub, Color32::from_rgb(0x3f, 0x43, 0x4a));
+        // Lit green power LED in top-right corner of faceplate.
+        let led = pos2(plate.right() - 15.0, plate.top() + 18.0);
+        painter.circle_filled(led, 5.0, tokens.good.gamma_multiply(0.30));
+        painter.circle_filled(led, 2.8, tokens.good);
+    } else {
+        let badge = Rect::from_min_size(pos2(left, rect.top() + 15.0), vec2(26.0, 26.0));
+        ui.painter().rect_filled(badge, 7, tokens.accent);
+        ui.painter().circle_stroke(badge.center(), 7.6, Stroke::new(2.0, tokens.on_accent));
+        ui.painter().circle_filled(badge.center(), 2.4, tokens.on_accent);
+        ui.painter().text(pos2(badge.right() + 10.0, badge.center().y), Align2::LEFT_CENTER, &lbl.app_title, theme::semibold(15.0), tokens.text);
+    }
+
+    let inner = Rect::from_min_max(rect.min + vec2(10.0, if sb { 72.0 } else { 52.0 }), rect.max - vec2(11.0, 10.0));
+    let has_sticker = !lbl.bumper_sticker.is_empty();
+    let sticker_h = if has_sticker { 30.0 } else { 0.0 };
     let bottom = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 122.0), inner.max);
-    let lists = Rect::from_min_max(inner.min, pos2(inner.right(), bottom.top() - 6.0));
+    let lists = Rect::from_min_max(inner.min, pos2(inner.right(), bottom.top() - 6.0 - sticker_h));
     let mut ui_lists = ui.new_child(UiBuilder::new().max_rect(lists).id_salt("sources"));
     egui::ScrollArea::vertical().id_salt("sources").auto_shrink([false, false]).show(&mut ui_lists, |ui| sources(app, ui));
+
+    if has_sticker {
+        let sticker = Rect::from_min_max(pos2(inner.left() + 4.0, bottom.top() - 28.0), pos2(inner.right() - 4.0, bottom.top() - 6.0));
+        let p = ui.painter();
+        p.rect(sticker, 2, Color32::from_rgb(0x11, 0x12, 0x14), Stroke::new(1.2, tokens.accent), StrokeKind::Inside);
+        let text = elide(ui, &lbl.bumper_sticker, theme::mono(10.0), tokens.accent, sticker.width() - 12.0);
+        p.galley(pos2(sticker.center().x - text.size().x * 0.5, sticker.center().y - text.size().y * 0.5), text, tokens.accent);
+    }
 
     let mut ui = ui.new_child(UiBuilder::new().max_rect(bottom).id_salt("places"));
     ui.spacing_mut().item_spacing.y = 2.0;
     let running = app.state.queue.active();
-    let rips = Item { icon: icons::STACK, progress: None, title: "Rips", note: "", selected: app.place == Place::Rips, badge: (running > 0).then_some(running), reserve: 30.0 };
+    let rips = Item { icon: icons::STACK, progress: None, title: &lbl.rips, note: "", selected: app.place == Place::Rips, badge: (running > 0).then_some(running), reserve: 30.0 };
     if item(&mut ui, "rips", &rips).clicked() {
         Command::Rips.run(app);
     }
-    let backups = Item { icon: icons::ARCHIVE, progress: None, title: "Backups", note: "", selected: app.place == Place::Backups, badge: None, reserve: 0.0 };
+    let backups = Item { icon: icons::ARCHIVE, progress: None, title: &lbl.backups, note: "", selected: app.place == Place::Backups, badge: None, reserve: 0.0 };
     if item(&mut ui, "backups", &backups).clicked() {
         Command::Backups.run(app);
     }
-    let settings = Item { icon: icons::GEAR, progress: None, title: "Settings", note: "", selected: app.place == Place::Settings, badge: None, reserve: 0.0 };
+    let settings = Item { icon: icons::GEAR, progress: None, title: &lbl.settings, note: "", selected: app.place == Place::Settings, badge: None, reserve: 0.0 };
     if item(&mut ui, "settings", &settings).clicked() {
         Command::Settings.run(app);
     }
 }
 
 fn sources(app: &mut App, ui: &mut Ui) {
+    let lbl = theme::labels();
     ui.spacing_mut().item_spacing.y = 2.0;
     let jobs = app.state.queue.jobs();
     let mut close = None;
     for drives in [true, false] {
         let indices: Vec<usize> = (0..app.state.tabs.len()).filter(|&i| app.state.tabs[i].is_drive() == drives).collect();
         if !indices.is_empty() || drives {
-            label(ui, if drives { "Drives" } else { "Opened from disk" });
+            label(ui, if drives { &lbl.drives } else { &lbl.opened_from_disk });
         }
         if indices.is_empty() && drives {
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
-                kit::dim(ui, "No drive is connected");
+                kit::dim(ui, &lbl.no_drive_connected);
             });
         }
         for index in indices {
@@ -131,14 +213,18 @@ fn sources(app: &mut App, ui: &mut Ui) {
                 TabState::Ready { scan, .. } => {
                     (if scan.disc.kind == DiscKind::AudioCd { icons::VINYL } else { icons::DISC }, tab.title(), scan.disc.kind.label().to_owned())
                 }
-                TabState::Scanning { .. } => (icons::HOURGLASS, "Reading the disc…".to_owned(), tab.label.clone()),
-                TabState::Failed { .. } => (icons::WARNING, "Could not be read".to_owned(), tab.label.clone()),
-                TabState::Empty { tray_open } => (icons::DRIVE, if *tray_open { "Tray is open" } else { "No disc" }.to_owned(), tab.label.clone()),
+                TabState::Scanning { .. } => (icons::HOURGLASS, lbl.reading_disc.clone(), tab.label.clone()),
+                TabState::Failed { .. } => (icons::WARNING, lbl.read_failed.clone(), tab.label.clone()),
+                TabState::Empty { tray_open } => (
+                    icons::DRIVE,
+                    if *tray_open { lbl.tray_open.clone() } else { lbl.no_disc.clone() },
+                    tab.label.clone(),
+                ),
             };
             let job = jobs.iter().find(|job| job.spec.source == tab.source && !job.state().phase.is_over());
             let progress = job.map(|job| job.state().fraction());
             let note = match progress {
-                Some(fraction) => format!("Ripping, {:.0}%", fraction * 100.0),
+                Some(fraction) => format!("{}, {:.0}%", lbl.ripping_verb, fraction * 100.0),
                 None => note,
             };
             let row = Item { icon, progress, title: &title, note: &note, selected: app.place == Place::Disc && index == app.state.active, badge: None, reserve: 30.0 };
@@ -193,8 +279,50 @@ fn move_window(ui: &mut Ui, rect: Rect, id: &str) {
 }
 
 /// The empty strip over a page: moves the window and holds its buttons.
-pub fn top_strip(ui: &mut Ui, rect: Rect) {
+pub fn top_strip(app: &App, ui: &mut Ui, rect: Rect) {
     move_window(ui, rect, "top");
+    if theme::is_spaceballs() {
+        let tokens = t();
+        let lbl = theme::labels();
+        let painter = ui.painter();
+        painter.rect_filled(rect, 0, tokens.side);
+        // Machined steel top highlight & heavy bottom rail seam.
+        painter.hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, Color32::from_white_alpha(22)));
+        painter.hline(rect.x_range(), rect.bottom() - 1.5, Stroke::new(1.0, Color32::from_black_alpha(120)));
+        painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, tokens.border));
+
+        let active = app.state.queue.active();
+        let blink = ((ui.input(|i| i.time) * 2.4) as u64).is_multiple_of(2);
+        // Chunky backlit 1980s bridge console status buttons.
+        let mut x = rect.left() + 14.0;
+        let lamps: [(&str, Color32, f32); 3] = [
+            (&lbl.lamp_1, tokens.warning, 0.30),
+            (&lbl.lamp_2, tokens.good, 0.30),
+            (&lbl.lamp_3, tokens.error, if active > 0 { if blink { 0.50 } else { 0.24 } } else { 0.0 }),
+        ];
+        for (caption, color, glow) in lamps {
+            let lit = glow > 0.0;
+            let w = (caption.len() as f32 * 6.5 + 16.0).max(52.0);
+            let box_r = Rect::from_min_size(pos2(x, rect.center().y - 10.0), vec2(w, 20.0));
+            let fill = if lit { mix(tokens.field, color, glow) } else { tokens.field };
+            let edge = if lit { color.gamma_multiply((0.55 + glow).min(1.0)) } else { tokens.border };
+            painter.rect(box_r, 2, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
+            painter.hline(box_r.left() + 1.5..=box_r.right() - 1.5, box_r.top() + 1.0, Stroke::new(1.0, Color32::from_white_alpha(if lit { 50 } else { 15 })));
+            let text_c = if lit { mix(color, Color32::WHITE, 0.55) } else { tokens.dim.gamma_multiply(0.6) };
+            painter.text(box_r.center(), Align2::CENTER_CENTER, caption, theme::mono(9.5), text_c);
+            x += w + 6.0;
+        }
+
+        // Recessed phosphor-green CRT telemetry strip.
+        let status = if active > 0 { &lbl.status_active } else { &lbl.status_ready };
+        let readout_w = (rect.right() - 140.0 - (x + 8.0)).clamp(120.0, 320.0);
+        if readout_w > 130.0 {
+            let crt = Rect::from_min_size(pos2(x + 6.0, rect.center().y - 10.0), vec2(readout_w, 20.0));
+            painter.rect(crt, 2, tokens.field, Stroke::new(1.0, tokens.field_border), StrokeKind::Inside);
+            let galley = elide(ui, status, theme::mono(10.0), tokens.good, crt.width() - 16.0);
+            painter.galley(pos2(crt.left() + 8.0, crt.center().y - galley.size().y * 0.5), galley, tokens.good);
+        }
+    }
     if cfg!(target_os = "macos") {
         return;
     }
@@ -222,6 +350,7 @@ pub fn top_strip(ui: &mut Ui, rect: Rect) {
 
 /// Without system decorations the window has to offer its own edges to pull.
 pub fn resize_edges(ui: &mut Ui, full: Rect) {
+    theme::decor::window(ui.painter(), full);
     if cfg!(target_os = "macos") || ui.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)) {
         return;
     }

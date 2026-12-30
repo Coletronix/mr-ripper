@@ -3,9 +3,9 @@ use super::column;
 use crate::app::App;
 use crate::{icons, pages};
 use crate::kit::{self, card, choice, dim, icon_button, section, segmented, switch};
-use crate::theme::{self, ACCENTS, THEMES, mix, t};
+use crate::theme::{self, ACCENTS, mix, t};
 use eframe::egui::{self, Align, Align2, Layout, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
-use mrr_core::{Disc, DiscKind, Title};
+use mrr_core::{Disc, DiscKind, LogLevel, Title};
 use mrr_engine::names;
 use mrr_engine::settings::{CdMode, EngineChoice, Names, Settings};
 use mrr_engine::setup::{self, Part};
@@ -40,7 +40,7 @@ impl Page {
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     column(ui, "settings", 680.0, |ui| {
-        kit::heading(ui, "Settings", 22.0, |_| {});
+        kit::heading(ui, &theme::labels().settings, 22.0, |_| {});
         ui.add_space(4.0);
         segmented(ui, &mut app.settings_page, &PAGES);
         ui.add_space(8.0);
@@ -207,14 +207,21 @@ fn appearance(app: &mut App, ui: &mut Ui) {
     if switch(ui, &mut system, "Follow the system", "Light by day and dark by night, if your desktop does that").changed() {
         app.looks.theme = if system { "system" } else if tokens.dark { "dark" } else { "light" }.into();
     }
+    switch(
+        ui,
+        &mut app.looks.theme_labels,
+        "Use theme's custom labels",
+        "Let themes rename buttons and sections (for example Spaceballs' “Ludicrous Rip!” and “MR. DVD”). Off keeps Mr. Ripper's standard names.",
+    );
     ui.add_space(4.0);
+    let themes = theme::library::list();
     let width = (ui.available_width() - 20.0) / 3.0;
     egui::Grid::new("themes").spacing(vec2(10.0, 10.0)).show(ui, |ui| {
-        for (index, entry) in THEMES.iter().enumerate() {
-            let (rect, response) = ui.allocate_exact_size(vec2(width, 96.0), Sense::click());
+        for (index, entry) in themes.iter().enumerate() {
+            let (rect, mut response) = ui.allocate_exact_size(vec2(width, 96.0), Sense::click());
             let on = app.looks.theme == entry.id;
-            response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, entry.name));
-            let look = theme::resolve(entry.id, app.looks.accent);
+            response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, &entry.name));
+            let look = theme::resolve(&entry.id, app.looks.accent);
             let picture = Rect::from_min_size(rect.min, vec2(width, 72.0));
             let painter = ui.painter();
             painter.rect_filled(picture, 7, look.base);
@@ -226,20 +233,102 @@ fn appearance(app: &mut App, ui: &mut Ui) {
             }
             let pane = Rect::from_min_max(pos2(side.right() + 9.0, picture.top() + 11.0), picture.max - vec2(9.0, 26.0));
             painter.rect(pane, 4, look.panel, Stroke::new(1.0, look.border), StrokeKind::Inside);
-            painter.hline(pane.left() + 8.0..=pane.right() - 22.0, pane.top() + 12.0, Stroke::new(3.0, look.text));
-            painter.hline(pane.left() + 8.0..=pane.right() - 40.0, pane.top() + 22.0, Stroke::new(3.0, look.dim));
-            painter.rect_filled(Rect::from_min_max(pos2(pane.right() - 34.0, pane.bottom() + 7.0), pos2(pane.right(), pane.bottom() + 18.0)), 3, look.accent);
+            if look.spaceballs {
+                // Mini 1980s console faceplate + stripe + porthole radar scope + framed launch switch.
+                let plate = Rect::from_min_size(side.min + vec2(4.0, 4.0), vec2(side.width() - 8.0, 9.0));
+                painter.rect_filled(plate, 1, egui::Color32::from_rgb(0xd8, 0xd4, 0xc8));
+                painter.hline(plate.left() + 1.0..=plate.right() - 1.0, plate.bottom() - 1.5, Stroke::new(1.5, look.highlight_edge));
+                let sticker = Rect::from_min_max(pos2(side.left() + 4.0, side.bottom() - 12.0), pos2(side.right() - 4.0, side.bottom() - 6.0));
+                painter.rect(sticker, 1, egui::Color32::from_rgb(0x11, 0x12, 0x14), Stroke::new(0.8, look.accent), StrokeKind::Inside);
+                let radar = pos2(pane.left() + 14.0, pane.center().y);
+                painter.circle_filled(radar, 9.5, egui::Color32::from_rgb(0x3a, 0x45, 0x54));
+                painter.circle_filled(radar, 7.5, egui::Color32::from_rgb(0x05, 0x14, 0x0b));
+                painter.circle_stroke(radar, 7.5, Stroke::new(0.9, look.good));
+                painter.line_segment([radar, radar + vec2(5.2, -4.2)], Stroke::new(1.2, look.good));
+                painter.hline(pane.left() + 28.0..=pane.right() - 10.0, pane.top() + 12.0, Stroke::new(3.0, look.text));
+                painter.hline(pane.left() + 28.0..=pane.right() - 24.0, pane.top() + 22.0, Stroke::new(3.0, look.dim));
+                let btn = Rect::from_min_max(pos2(pane.right() - 34.0, pane.bottom() + 7.0), pos2(pane.right(), pane.bottom() + 18.0));
+                painter.rect(btn, 2, look.accent, Stroke::new(1.2, look.highlight_edge), StrokeKind::Inside);
+            } else {
+                painter.hline(pane.left() + 8.0..=pane.right() - 22.0, pane.top() + 12.0, Stroke::new(3.0, look.text));
+                painter.hline(pane.left() + 8.0..=pane.right() - 40.0, pane.top() + 22.0, Stroke::new(3.0, look.dim));
+                painter.rect_filled(Rect::from_min_max(pos2(pane.right() - 34.0, pane.bottom() + 7.0), pos2(pane.right(), pane.bottom() + 18.0)), 3, look.accent);
+            }
             let edge = if on { Stroke::new(2.0, tokens.accent) } else { Stroke::new(1.0, if response.hovered() { tokens.dim } else { tokens.border }) };
             painter.rect_stroke(picture, 7, edge, StrokeKind::Outside);
-            painter.text(pos2(rect.left() + 2.0, rect.bottom() - 2.0), Align2::LEFT_BOTTOM, entry.name, if on { theme::semibold(12.5) } else { theme::body(12.5) }, tokens.text);
+            let name_galley = kit::elide(ui, &entry.name, if on { theme::semibold(12.5) } else { theme::body(12.5) }, tokens.text, if entry.builtin { width - 4.0 } else { width - 50.0 });
+            painter.galley(pos2(rect.left() + 2.0, rect.bottom() - name_galley.size().y - 1.0), name_galley, tokens.text);
+            if !entry.builtin {
+                painter.text(pos2(rect.right() - 2.0, rect.bottom() - 2.0), Align2::RIGHT_BOTTOM, "Custom", theme::body(10.5), tokens.dim);
+            }
+            if !entry.description.is_empty() || !entry.author.is_empty() {
+                let mut tip = entry.description.clone();
+                if !entry.author.is_empty() {
+                    if !tip.is_empty() {
+                        tip.push('\n');
+                    }
+                    tip.push_str(&format!("By {}", entry.author));
+                }
+                response = response.on_hover_text(tip);
+            }
             if response.clicked() {
-                app.looks.theme = entry.id.into();
+                app.looks.theme = entry.id.clone();
             }
             if index % 3 == 2 {
                 ui.end_row();
             }
         }
     });
+    ui.add_space(8.0);
+    let active_id = match app.looks.theme.as_str() {
+        "system" => if tokens.dark { "dark" } else { "light" }.to_owned(),
+        id => id.to_owned(),
+    };
+    let own = themes.iter().any(|entry| entry.id == active_id && !entry.builtin);
+    let folder = theme::library::folder();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        if kit::button(ui, icons::PLUS, "Import Theme…")
+            .on_hover_text("Add a theme file (.json) or a .zip of theme files and pictures, and switch to it")
+            .clicked()
+        {
+            app.state.pick_theme_import();
+        }
+        if kit::button(ui, icons::DOWNLOAD, "Export…")
+            .on_hover_text("Save the selected theme as a standalone .json file to share, or as a starting point for your own")
+            .clicked()
+            && let Some((name, text)) = theme::library::export(&active_id)
+        {
+            app.state.pick_theme_export(name, text);
+        }
+        ui.add_enabled_ui(own, |ui| {
+            if kit::button(ui, icons::X, "Remove")
+                .on_hover_text("Remove the selected custom theme")
+                .clicked()
+            {
+                theme::library::remove(&active_id);
+                app.looks.theme = theme::library::DEFAULT.to_owned();
+            }
+        });
+        if kit::button(ui, icons::FOLDER_OPEN, "Open Folder")
+            .on_hover_text(format!("Open the themes folder ({}): drop or edit .json files there, then press Reload", folder.display()))
+            .clicked()
+            && let Err(error) = std::fs::create_dir_all(&folder).and_then(|()| open::that_detached(&folder))
+        {
+            app.state.toast(LogLevel::Error, format!("{}: {error}", folder.display()));
+        }
+        if kit::button(ui, icons::REFRESH, "Reload")
+            .on_hover_text("Read the themes folder again")
+            .clicked()
+        {
+            theme::library::reload();
+            app.state.toast(LogLevel::Info, "Reloaded custom themes");
+        }
+    });
+    for problem in theme::library::problems().iter().take(4) {
+        ui.add_space(4.0);
+        kit::notice(ui, icons::WARNING, tokens.warning, problem);
+    }
     section(ui, "Accent");
     ui.horizontal(|ui| {
         let mut swatch = |ui: &mut Ui, color: Option<u32>, name: &str| {
@@ -350,6 +439,10 @@ fn line(ui: &mut Ui, name: &str, what: &str, found: bool, needed: bool, place: O
 fn about(ui: &mut Ui) {
     ui.add_space(6.0);
     ui.label(egui::RichText::new(format!("Mr. Ripper {}", env!("CARGO_PKG_VERSION"))).font(theme::semibold(15.0)));
+    let tagline = &theme::labels().about_tagline;
+    if !tagline.is_empty() {
+        ui.label(egui::RichText::new(tagline).size(12.5).color(t().accent_ink));
+    }
     ui.label("Copies the CDs, DVDs, Blu-rays and 4K discs you own to files you can keep.");
     ui.add_space(6.0);
     dim(ui, "Copying protected discs is not allowed everywhere, even for yourself. Check the law where you live.");

@@ -1,6 +1,6 @@
 //! The few controls every page is built from.
 use crate::icons;
-use crate::theme::{self, PANEL_RADIUS, RADIUS, mix, t};
+use crate::theme::{self, mix, t};
 use eframe::egui::{
     self, Align, Align2, Color32, Frame, Layout, Margin, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
     WidgetInfo, Role, pos2, vec2,
@@ -10,16 +10,40 @@ use std::f32::consts::TAU;
 /// A card on the page.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let tokens = t();
-    Frame::new()
+    let sb = theme::is_spaceballs();
+    let resp = Frame::new()
         .fill(tokens.panel)
-        .stroke(Stroke::new(1.0, tokens.border))
-        .corner_radius(PANEL_RADIUS)
+        .stroke(Stroke::new(if sb { 1.3 } else { 1.0 }, tokens.border))
+        .corner_radius(tokens.panel_radius)
         .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
-        })
-        .inner
+        });
+    if sb {
+        let r = resp.response.rect;
+        let p = ui.painter();
+        // Machined 1980s steel panel 3D bevel + 4 corner rivets.
+        p.hline(r.left() + 1.5..=r.right() - 1.5, r.top() + 1.2, Stroke::new(1.0, Color32::from_white_alpha(28)));
+        p.vline(r.left() + 1.2, r.top() + 1.5..=r.bottom() - 1.5, Stroke::new(1.0, Color32::from_white_alpha(20)));
+        p.hline(r.left() + 1.5..=r.right() - 1.5, r.bottom() - 1.2, Stroke::new(1.2, Color32::from_black_alpha(115)));
+        p.vline(r.right() - 1.2, r.top() + 1.5..=r.bottom() - 1.5, Stroke::new(1.2, Color32::from_black_alpha(95)));
+        let inset = 5.5;
+        if r.width() > 36.0 && r.height() > 28.0 {
+            for rivet in [
+                pos2(r.left() + inset, r.top() + inset),
+                pos2(r.right() - inset, r.top() + inset),
+                pos2(r.left() + inset, r.bottom() - inset),
+                pos2(r.right() - inset, r.bottom() - inset),
+            ] {
+                p.circle_filled(rivet, 1.7, Color32::from_rgb(0x63, 0x72, 0x86));
+                p.circle_stroke(rivet, 1.7, Stroke::new(0.6, Color32::from_black_alpha(135)));
+                p.circle_filled(rivet - vec2(0.5, 0.5), 0.6, Color32::from_white_alpha(90));
+            }
+        }
+    }
+    theme::decor::panel(ui.painter(), resp.response.rect);
+    resp.inner
 }
 
 /// A page's or list's title with things at the right end of its line.
@@ -37,7 +61,7 @@ pub fn link(ui: &mut Ui, text: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(galley.size() + vec2(12.0, 8.0), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
     if response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, RADIUS, tokens.hover);
+        ui.painter().rect_filled(rect, tokens.radius, tokens.hover);
     }
     ui.painter().galley(rect.min + vec2(6.0, 4.0), galley, tokens.accent_ink);
     response
@@ -46,12 +70,26 @@ pub fn link(ui: &mut Ui, text: &str) -> Response {
 /// An ordinary button with an icon.
 pub fn button(ui: &mut Ui, icon: &str, label: &str) -> Response {
     let tokens = t();
+    let sb = theme::is_spaceballs();
     let ink = if ui.is_enabled() { tokens.text } else { tokens.dim };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), theme::medium(13.0), ink);
-    let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 44.0, theme::CONTROL + 2.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 44.0, tokens.control_height + 2.0), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
     let hot = response.hovered() || response.has_focus();
-    ui.painter().rect(rect, RADIUS, if hot { tokens.hover } else { tokens.raised }, Stroke::new(1.0, if response.has_focus() { tokens.accent } else { tokens.field_border }), StrokeKind::Inside);
+    let radius = tokens.radius;
+    let edge = if sb {
+        if hot { tokens.highlight_edge } else { tokens.border }
+    } else if response.has_focus() {
+        tokens.accent
+    } else {
+        tokens.field_border
+    };
+    ui.painter().rect(rect, radius, if hot { tokens.hover } else { tokens.raised }, Stroke::new(if sb && hot { 1.3 } else { 1.0 }, edge), StrokeKind::Inside);
+    if sb {
+        ui.painter().hline(rect.left() + 2.0..=rect.right() - 2.0, rect.top() + 1.2, Stroke::new(1.0, Color32::from_white_alpha(38)));
+        ui.painter().hline(rect.left() + 2.0..=rect.right() - 2.0, rect.bottom() - 1.3, Stroke::new(1.4, Color32::from_black_alpha(115)));
+    }
+    theme::decor::button(ui.painter(), rect);
     icon_text(ui, pos2(rect.left() + 19.0, rect.center().y), icon, 16.0, ink);
     ui.painter().galley(pos2(rect.left() + 32.0, rect.center().y - galley.size().y * 0.5), galley, ink);
     response
@@ -78,7 +116,7 @@ pub fn icon_button_colored(ui: &mut Ui, icon: &str, tip: &str, color: Color32) -
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), tip));
     let color = if ui.is_enabled() { color } else { color.gamma_multiply(0.4) };
     if response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, RADIUS, if response.is_pointer_button_down_on() { t().accent_soft } else { color.gamma_multiply(0.13) });
+        ui.painter().rect_filled(rect, t().radius, if response.is_pointer_button_down_on() { t().accent_soft } else { color.gamma_multiply(0.13) });
     }
     icon_text(ui, rect.center(), icon, 16.0, color);
     response.on_hover_text(tip)
@@ -87,6 +125,8 @@ pub fn icon_button_colored(ui: &mut Ui, icon: &str, tip: &str, color: Color32) -
 /// The one button that does the obvious thing.
 pub fn primary_button(ui: &mut Ui, icon: &str, label: &str, size: Vec2, enabled: bool) -> Response {
     let tokens = t();
+    let sb = theme::is_spaceballs();
+    let radius = tokens.radius;
     let (rect, response) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     let (fill, ink) = if !enabled {
@@ -98,9 +138,18 @@ pub fn primary_button(ui: &mut Ui, icon: &str, label: &str, size: Vec2, enabled:
     } else {
         (tokens.accent, tokens.on_accent)
     };
-    ui.painter().rect_filled(rect, RADIUS, fill);
+    ui.painter().rect_filled(rect, radius, fill);
+    if sb && enabled {
+        // Chunky 1980s cockpit launch switch: outer trim + heavy molded bevel.
+        ui.painter().rect_stroke(rect, radius, Stroke::new(2.0, tokens.highlight_edge), StrokeKind::Inside);
+        ui.painter().hline(rect.left() + 3.0..=rect.right() - 3.0, rect.top() + 2.5, Stroke::new(1.5, Color32::from_white_alpha(95)));
+        ui.painter().hline(rect.left() + 3.0..=rect.right() - 3.0, rect.bottom() - 2.5, Stroke::new(2.0, Color32::from_black_alpha(95)));
+    } else if sb {
+        ui.painter().rect_stroke(rect, radius, Stroke::new(1.2, tokens.border), StrokeKind::Inside);
+    }
+    theme::decor::button(ui.painter(), rect);
     if response.has_focus() {
-        ui.painter().rect_stroke(rect.expand(2.0), RADIUS + 2, Stroke::new(1.5, tokens.accent_ink), StrokeKind::Outside);
+        ui.painter().rect_stroke(rect.expand(2.0), radius + 2, Stroke::new(1.5, tokens.accent_ink), StrokeKind::Outside);
     }
     let galley = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(14.0), ink);
     let width = galley.size().x + 24.0;
@@ -149,23 +198,46 @@ pub fn switch(ui: &mut Ui, on: &mut bool, label: &str, note: &str) -> Response {
     if let Some(note) = note {
         ui.painter().galley(pos2(rect.left(), y), note, tokens.dim);
     }
-    let track = Rect::from_center_size(pos2(rect.right() - 17.0, rect.top() + 3.0 + title_height * 0.5), vec2(32.0, 18.0));
     let shift = ui.ctx().animate_bool_responsive(response.id, *on);
-    let off = mix(tokens.panel, tokens.dim, 0.35);
-    ui.painter().rect_filled(track, 9.0, mix(off, tokens.accent, shift));
-    if response.has_focus() {
-        ui.painter().rect_stroke(track.expand(2.0), 11.0, Stroke::new(1.5, tokens.accent_ink), StrokeKind::Outside);
+    if theme::is_spaceballs() {
+        // Chunky 1980s console rocker switch with recessed bezel and glowing phosphor indicator.
+        let track = Rect::from_center_size(pos2(rect.right() - 19.0, rect.top() + 3.0 + title_height * 0.5), vec2(36.0, 18.0));
+        let edge = mix(tokens.border, tokens.good, shift * 0.75);
+        ui.painter().rect(track, 2.0, tokens.field, Stroke::new(1.2, edge), StrokeKind::Inside);
+        if response.has_focus() {
+            ui.painter().rect_stroke(track.expand(2.0), 3.0, Stroke::new(1.5, tokens.accent_ink), StrokeKind::Outside);
+        }
+        // Subtle recessed OFF / ON indicator pips inside the housing.
+        ui.painter().circle_filled(pos2(track.left() + 6.0, track.center().y), 2.0, mix(tokens.dim.gamma_multiply(0.35), tokens.good, shift));
+        let cap_x = egui::lerp(track.left() + 2.0..=track.right() - 18.0, shift);
+        let cap = Rect::from_min_size(pos2(cap_x, track.top() + 2.0), vec2(16.0, 14.0));
+        let cap_fill = mix(tokens.raised, mix(tokens.raised, tokens.accent, 0.35), shift);
+        ui.painter().rect(cap, 1.5, cap_fill, Stroke::new(1.0, mix(tokens.border, tokens.accent, shift * 0.7)), StrokeKind::Inside);
+        ui.painter().hline(cap.left() + 1.5..=cap.right() - 1.5, cap.top() + 1.2, Stroke::new(1.0, Color32::from_white_alpha(65)));
+        ui.painter().hline(cap.left() + 1.5..=cap.right() - 1.5, cap.bottom() - 1.2, Stroke::new(1.2, Color32::from_black_alpha(110)));
+        // Glowing phosphor-green LED bar in center of the rocker cap when ON.
+        let led = Rect::from_center_size(cap.center(), vec2(3.0, 7.0));
+        ui.painter().rect_filled(led, 1.0, mix(tokens.dim.gamma_multiply(0.45), tokens.good, shift));
+    } else {
+        let track = Rect::from_center_size(pos2(rect.right() - 17.0, rect.top() + 3.0 + title_height * 0.5), vec2(32.0, 18.0));
+        let off = mix(tokens.panel, tokens.dim, 0.35);
+        ui.painter().rect_filled(track, 9.0, mix(off, tokens.accent, shift));
+        if response.has_focus() {
+            ui.painter().rect_stroke(track.expand(2.0), 11.0, Stroke::new(1.5, tokens.accent_ink), StrokeKind::Outside);
+        }
+        let knob = pos2(egui::lerp(track.left() + 9.0..=track.right() - 9.0, shift), track.center().y);
+        ui.painter().circle_filled(knob, 6.6, Color32::WHITE);
     }
-    let knob = pos2(egui::lerp(track.left() + 9.0..=track.right() - 9.0, shift), track.center().y);
-    ui.painter().circle_filled(knob, 6.6, Color32::WHITE);
     response
 }
 
 /// Tabs in one joined strip.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let tokens = t();
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), theme::CONTROL + 2.0), Sense::hover());
-    ui.painter().rect(rect, RADIUS, tokens.field, Stroke::new(1.0, tokens.field_border), StrokeKind::Inside);
+    let sb = theme::is_spaceballs();
+    let radius = tokens.radius;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), tokens.control_height + 2.0), Sense::hover());
+    ui.painter().rect(rect, radius, tokens.field, Stroke::new(1.0, if sb { tokens.border } else { tokens.field_border }), StrokeKind::Inside);
     let width = rect.width() / options.len() as f32;
     let mut changed = false;
     for (index, (option, label)) in options.iter().enumerate() {
@@ -178,9 +250,15 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
             changed = true;
         }
         if selected {
-            ui.painter().rect_filled(cell.shrink(3.0), RADIUS - 2, tokens.accent_soft);
+            let inner = cell.shrink(if sb { 2.5 } else { 3.0 });
+            let ir = radius.saturating_sub(2).max(1);
+            ui.painter().rect_filled(inner, ir, tokens.accent_soft);
+            if sb {
+                ui.painter().rect_stroke(inner, ir, Stroke::new(1.3, tokens.highlight_edge), StrokeKind::Inside);
+                ui.painter().hline(inner.left() + 2.0..=inner.right() - 2.0, inner.top() + 1.2, Stroke::new(1.0, Color32::from_white_alpha(40)));
+            }
         } else if response.hovered() || response.has_focus() {
-            ui.painter().rect_filled(cell.shrink(3.0), RADIUS - 2, tokens.hover);
+            ui.painter().rect_filled(cell.shrink(3.0), radius.saturating_sub(2).max(1), tokens.hover);
         }
         let ink = if selected { tokens.accent_ink } else { tokens.text };
         let font = if selected { theme::medium(12.5) } else { theme::body(12.5) };
@@ -224,10 +302,47 @@ pub fn ring(painter: &egui::Painter, center: Pos2, radius: f32, fraction: f32, c
 
 pub fn bar(ui: &mut Ui, fraction: f32, color: Color32, height: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    ui.painter().rect_filled(rect, height * 0.5, mix(t().panel, t().dim, 0.25));
+    let sb = theme::is_spaceballs();
+    let r = if sb { 2.0 } else { height * 0.5 };
+    ui.painter().rect_filled(rect, r, if sb { t().field } else { mix(t().panel, t().dim, 0.25) });
     let mut done = rect;
     done.set_width((rect.width() * fraction).max(if fraction > 0.0 { height } else { 0.0 }));
-    ui.painter().rect_filled(done, height * 0.5, color);
+    if sb {
+        if fraction > 0.0 {
+            // "They've gone to plaid!" — woven Spaceballs tartan inside a recessed cockpit gauge.
+            let clip = ui.painter().with_clip_rect(done);
+            clip.rect_filled(done, r, Color32::from_rgb(0x16, 0x3b, 0x26));
+            let mut x = done.left();
+            let mut stripe = 0usize;
+            while x < done.right() {
+                let w = match stripe % 4 {
+                    0 => 10.0,
+                    1 => 4.0,
+                    2 => 8.0,
+                    _ => 4.0,
+                };
+                let c = match stripe % 4 {
+                    0 => Color32::from_rgb(0xc6, 0x28, 0x28), // tartan crimson
+                    1 => Color32::from_rgb(0xf2, 0xb8, 0x24), // tartan gold
+                    2 => Color32::from_rgb(0x1c, 0x4b, 0x82), // tartan navy
+                    _ => Color32::from_rgb(0x2e, 0x9b, 0x57), // tartan emerald
+                };
+                let band = Rect::from_min_max(pos2(x, done.top()), pos2((x + w).min(done.right()), done.bottom()));
+                clip.rect_filled(band, 0.0, c);
+                x += w;
+                stripe += 1;
+            }
+            // Horizontal tartan over-weave thread lines.
+            let mid = done.center().y;
+            clip.hline(done.x_range(), mid - height * 0.22, Stroke::new(1.2, Color32::from_rgba_unmultiplied(245, 210, 80, 150)));
+            clip.hline(done.x_range(), mid + height * 0.22, Stroke::new(1.2, Color32::from_rgba_unmultiplied(220, 40, 45, 145)));
+        }
+        // Subtle specular glass sheen & machined steel gauge bezel.
+        ui.painter().hline(rect.left() + 1.5..=rect.right() - 1.5, rect.top() + 1.4, Stroke::new(1.0, Color32::from_white_alpha(45)));
+        ui.painter().rect_stroke(rect, r, Stroke::new(1.2, t().border), StrokeKind::Inside);
+    } else {
+        ui.painter().rect_filled(done, r, color);
+    }
 }
 
 /// A drop-down over a full row.
@@ -249,7 +364,7 @@ pub fn choice<T: PartialEq + Copy>(ui: &mut Ui, id: &str, value: &mut T, options
 
 /// A line of advice with an icon, in the colour of its weight.
 pub fn notice(ui: &mut Ui, icon: &str, color: Color32, text: &str) {
-    Frame::new().fill(mix(t().panel, color, if t().dark { 0.14 } else { 0.10 })).corner_radius(RADIUS).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+    Frame::new().fill(mix(t().panel, color, if t().dark { 0.14 } else { 0.10 })).corner_radius(t().radius).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
         ui.horizontal_top(|ui| {
             ui.label(egui::RichText::new(icon).font(theme::icon(16.0)).color(color));
             ui.add(egui::Label::new(egui::RichText::new(text).size(12.0)).wrap());

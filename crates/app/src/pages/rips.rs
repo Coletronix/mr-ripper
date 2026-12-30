@@ -10,8 +10,9 @@ use mrr_engine::job::{Job, Phase, Work};
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     let jobs = app.state.queue.jobs();
+    let lbl = theme::labels();
     column(ui, "rips", 860.0, |ui| {
-        kit::heading(ui, "Rips", 22.0, |ui| {
+        kit::heading(ui, &lbl.rips, 22.0, |ui| {
             if jobs.iter().any(|job| job.state().phase.is_over()) && kit::link(ui, "Clear finished").clicked() {
                 app.state.queue.clear_finished();
             }
@@ -20,9 +21,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         if jobs.is_empty() {
             card(ui, |ui| {
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new("Nothing has been ripped yet").font(theme::semibold(14.0)));
-                kit::dim(ui, "Pick a disc on the left and press Rip. Several can wait here; each drive works through its own.");
-                if kit::link(ui, "Go to the disc").clicked() {
+                ui.label(egui::RichText::new(&lbl.rips_empty_heading).font(theme::semibold(14.0)));
+                kit::dim(ui, &lbl.rips_empty_copy);
+                if kit::link(ui, &lbl.rips_empty_link).clicked() {
                     app.place = Place::Disc;
                 }
                 ui.add_space(6.0);

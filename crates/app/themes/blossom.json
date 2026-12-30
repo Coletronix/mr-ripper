@@ -1,0 +1,20 @@
+{
+  "format": "mr-ripper-theme/1",
+  "id": "blossom",
+  "name": "Blossom",
+  "extends": "light",
+  "description": "Soft rose-tinted light theme with berry accents.",
+  "colors": {
+    "side": "#f3e3e9",
+    "base": "#fbf3f6",
+    "raised": "#f8ebf0",
+    "border": "#e8d4dc",
+    "field_border": "#d5bfc9",
+    "hover": "#f0dbe3",
+    "text": "#38262f",
+    "dim": "#785f6b",
+    "accent": "#c23b78",
+    "accent_soft": "#f9dbe7",
+    "accent_ink": "#8a2453"
+  }
+}

@@ -24,6 +24,7 @@ pub struct Args {
     /// Seconds to wait before that picture.
     shot_after: f64,
     theme: Option<String>,
+    theme_labels: bool,
     accent: Option<u32>,
     tab: Option<usize>,
     view: Option<String>,
@@ -43,6 +44,7 @@ fn args() -> Result<Args, String> {
             "--shot" => parsed.shot = Some(value()?.into()),
             "--shot-after" => parsed.shot_after = value()?.parse().map_err(|_| "--shot-after takes seconds")?,
             "--theme" => parsed.theme = Some(value()?),
+            "--theme-labels" => parsed.theme_labels = true,
             "--accent" => parsed.accent = Some(u32::from_str_radix(value()?.trim_start_matches('#'), 16).map_err(|_| "--accent takes rrggbb")?),
             "--tab" => parsed.tab = value()?.parse().ok(),
             "--view" => parsed.view = Some(value()?),
@@ -53,7 +55,7 @@ fn args() -> Result<Args, String> {
                 parsed.size = Some([w.parse().map_err(|_| "bad width")?, h.parse().map_err(|_| "bad height")?]);
             }
             "--help" | "-h" => {
-                println!("mr-ripper [--theme ID] [--demo] [ISO or folder...]");
+                println!("mr-ripper [--theme ID|FILE] [--theme-labels] [--demo] [ISO or folder...]");
                 std::process::exit(0);
             }
             "--version" => {

@@ -141,6 +141,8 @@ pub enum Message {
     Backups(Vec<Folder>),
     BackupDir(Option<PathBuf>),
     BackupFolder(Option<PathBuf>),
+    ThemeImport(Option<PathBuf>),
+    ThemeExport(Option<PathBuf>, String),
 }
 
 /// A folder with backups, or why it cannot be looked into.
@@ -168,6 +170,8 @@ pub struct State {
     /// `None` until they were looked for.
     pub backups: Option<Vec<Folder>>,
     pub film_key: FilmKey,
+    /// Set when the user imports a theme file, so the app switches to it on the next frame.
+    pub imported_theme: Option<String>,
     next_key: u64,
     /// Scan runs per tab: a late message from a replaced scan is dropped.
     runs: BTreeMap<u64, u64>,
@@ -205,6 +209,7 @@ impl State {
             setup: Setup::default(),
             backups: None,
             film_key: FilmKey::default(),
+            imported_theme: None,
             next_key: 1,
             runs: BTreeMap::new(),
             sectors: BTreeMap::new(),
@@ -444,6 +449,29 @@ impl State {
                     if let Some(path) = path.filter(|path| *path != self.settings.backup_dir && !self.settings.backup_folders.contains(path)) {
                         self.settings.backup_folders.push(path);
                         self.find_backups();
+                    }
+                }
+                Message::ThemeImport(path) => {
+                    if let Some(path) = path {
+                        match crate::theme::library::import_file(&path) {
+                            Ok(ids) => {
+                                if let Some(first) = ids.first() {
+                                    let name = crate::theme::library::name(first);
+                                    self.imported_theme = Some(first.clone());
+                                    let extra = if ids.len() > 1 { format!(" (and {} more)", ids.len() - 1) } else { String::new() };
+                                    self.toast(LogLevel::Info, format!("Added theme “{name}”{extra}"));
+                                }
+                            }
+                            Err(error) => self.toast(LogLevel::Error, error),
+                        }
+                    }
+                }
+                Message::ThemeExport(path, text) => {
+                    if let Some(path) = path {
+                        match std::fs::write(&path, text.as_bytes()) {
+                            Ok(()) => self.toast(LogLevel::Info, format!("Exported theme to {}", path.display())),
+                            Err(error) => self.toast(LogLevel::Error, format!("Could not save theme: {error}")),
+                        }
                     }
                 }
                 Message::Note(level, text) => self.toast(level, text),
@@ -710,6 +738,28 @@ impl State {
             let title = if more { "Add a folder that holds disc backups" } else { "Save disc backups to" };
             let path = rfd::FileDialog::new().set_title(title).pick_folder();
             let _ = sender.send(if more { Message::BackupFolder(path) } else { Message::BackupDir(path) });
+        });
+    }
+
+    /// Asks for a `.json` or `.zip` theme file to install.
+    pub fn pick_theme_import(&self) {
+        self.spawn(|sender| {
+            let path = rfd::FileDialog::new()
+                .add_filter("Mr. Ripper themes", &["json", "zip", "JSON", "ZIP"])
+                .set_title("Import a theme")
+                .pick_file();
+            let _ = sender.send(Message::ThemeImport(path));
+        });
+    }
+    /// Asks where to save an exported standalone `.json` theme file.
+    pub fn pick_theme_export(&self, default_name: String, text: String) {
+        self.spawn(move |sender| {
+            let path = rfd::FileDialog::new()
+                .add_filter("Theme file", &["json"])
+                .set_title("Export theme")
+                .set_file_name(&default_name)
+                .save_file();
+            let _ = sender.send(Message::ThemeExport(path, text));
         });
     }
 

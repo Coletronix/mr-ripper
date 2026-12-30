@@ -15,13 +15,14 @@ const MANY: usize = 8;
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     let folders = app.state.backups.take();
+    let lbl = theme::labels();
     column(ui, "backups", 860.0, |ui| {
-        kit::heading(ui, "Backups", 22.0, |ui| {
+        kit::heading(ui, &lbl.backups, 22.0, |ui| {
             if folders.is_some() && kit::icon_button(ui, icons::REFRESH, "Look again").clicked() {
                 app.state.find_backups();
             }
         });
-        kit::dim(ui, "Copies of whole discs. Rip from them whenever you like, without the disc.");
+        kit::dim(ui, &lbl.backups_subtitle);
         ui.add_space(6.0);
         ui.spacing_mut().item_spacing.y = 10.0;
         match &folders {
@@ -47,9 +48,10 @@ fn waiting(ui: &mut Ui) {
 
 fn list(app: &mut App, ui: &mut Ui, all: &[&Backup]) {
     if all.is_empty() {
+        let lbl = theme::labels();
         card(ui, |ui| {
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("No backups yet").font(theme::semibold(14.0)));
+            ui.label(egui::RichText::new(&lbl.backups_empty_heading).font(theme::semibold(14.0)));
             kit::dim(ui, "Put a film disc in and press “Back up disc”, under the Rip button. Backups made with MakeMKV work too: add their folder below.");
             ui.add_space(6.0);
         });

@@ -14,8 +14,29 @@ pub const HEIGHT: f32 = 104.0;
 
 pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
     let tokens = t();
+    let sb = theme::is_spaceballs();
     ui.painter().rect_filled(rect, 0, tokens.panel);
-    ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, tokens.border));
+    if sb {
+        // Heavy 1980s metallic control deck: double-beveled chrome rail + edge hazard stripes.
+        let p = ui.painter();
+        p.hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.2, egui::Color32::from_black_alpha(135)));
+        p.hline(rect.x_range(), rect.top() + 1.8, Stroke::new(1.2, egui::Color32::from_white_alpha(38)));
+        p.hline(rect.x_range(), rect.top() + 3.2, Stroke::new(1.0, tokens.border));
+        for side_x in [rect.left() + 5.0, rect.right() - 13.0] {
+            let strip = Rect::from_min_max(pos2(side_x, rect.top() + 10.0), pos2(side_x + 8.0, rect.bottom() - 10.0));
+            let clip = p.with_clip_rect(strip);
+            clip.rect_filled(strip, 1, egui::Color32::from_rgb(0x14, 0x16, 0x18));
+            let mut y = strip.top() - 10.0;
+            while y < strip.bottom() + 10.0 {
+                clip.line_segment([pos2(strip.left() - 2.0, y + 8.0), pos2(strip.right() + 2.0, y)], Stroke::new(3.5, tokens.accent.gamma_multiply(0.85)));
+                y += 11.0;
+            }
+            p.rect_stroke(strip, 1, Stroke::new(0.8, tokens.border), StrokeKind::Inside);
+        }
+    } else {
+        ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, tokens.border));
+    }
+    theme::decor::panel(ui.painter(), rect);
     let index = app.state.active;
     let Some(TabState::Ready { scan, selection }) = app.state.tab().map(|t| &t.state) else { return };
     let kind = scan.disc.kind;
@@ -110,19 +131,28 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
             }
         }
     });
+    let lbl = theme::labels();
     let label = match (cd, game, count) {
-        _ if data => "Pull disc ISO".to_owned(),
-        (_, true, _) => "Rip the game".to_owned(),
-        (_, _, 0) => "Nothing ticked".to_owned(),
+        (_, _, _) if data => lbl.pull_disc_iso.clone(),
+        (_, true, _) => lbl.rip_game.clone(),
+        (_, _, 0) => lbl.nothing_ticked.clone(),
         (true, _, n) => format!("Rip {n} track{}", if n == 1 { "" } else { "s" }),
-        (false, _, _) if film => "Rip the film".to_owned(),
+        (false, _, _) if film => lbl.rip_film.clone(),
         (false, _, n) => format!("Rip {n} title{}", if n == 1 { "" } else { "s" }),
     };
     // Pressing twice would only make a second copy.
     let running = spec.as_ref().is_some_and(|spec| {
         app.state.queue.jobs().iter().any(|job| job.spec.source == spec.source && job.spec.work == spec.work && job.spec.out_dir == spec.out_dir && !job.state().phase.is_over())
     });
-    let label = if running { if data { "Pulling ISO" } else { "Being ripped" }.to_owned() } else { label };
+    let label = if running {
+        if data {
+            "Pulling ISO".to_owned()
+        } else {
+            lbl.being_ripped.clone()
+        }
+    } else {
+        label
+    };
     let ready = spec.is_some() && readable && !running;
     // Under the main button: pull a raw ISO or back up the whole disc.
     let other = !cd && !data && app.state.tab().is_some_and(|tab| tab.is_drive());
@@ -132,8 +162,8 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
         if data { Command::PullIso.run(app) } else { Command::Rip.run(app) }
     }
     if other {
-        let iso_label = if app.state.is_pulling_iso() { "Pulling ISO" } else { "Pull ISO" };
-        let backup_label = if app.state.is_backing_up() { "Backing up" } else { "Back up" };
+        let iso_label = if app.state.is_pulling_iso() { "Pulling ISO" } else { &lbl.pull_iso_short };
+        let backup_label = if app.state.is_backing_up() { "Backing up" } else { &lbl.backup_short };
         let spot = Rect::from_min_size(pos2(place.left(), place.bottom() + 4.0), vec2(button_width, 26.0));
         let mut under = ui.new_child(UiBuilder::new().max_rect(spot).layout(Layout::left_to_right(Align::Center)).id_salt("back up"));
         under.spacing_mut().item_spacing.x = 8.0;
@@ -152,10 +182,10 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
 /// The output folder as a button that opens the folder chooser.
 fn folder(ui: &mut Ui, path: &str) -> egui::Response {
     let tokens = t();
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::CONTROL), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), tokens.control_height), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Save to {path}")));
     let hot = response.hovered() || response.has_focus();
-    ui.painter().rect(rect, theme::RADIUS, tokens.field, Stroke::new(1.0, if hot { tokens.accent } else { tokens.field_border }), StrokeKind::Inside);
+    ui.painter().rect(rect, tokens.radius, tokens.field, Stroke::new(1.0, if hot { tokens.accent } else { tokens.field_border }), StrokeKind::Inside);
     kit::icon_text(ui, pos2(rect.left() + 17.0, rect.center().y), icons::FOLDER_OPEN, 16.0, tokens.dim);
     let galley = elide(ui, path, theme::body(13.0), tokens.text, rect.width() - 100.0);
     ui.painter().galley(pos2(rect.left() + 32.0, rect.center().y - galley.size().y * 0.5), galley, tokens.text);

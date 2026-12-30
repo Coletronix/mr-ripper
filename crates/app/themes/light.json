@@ -1,0 +1,29 @@
+{
+  "format": "mr-ripper-theme/1",
+  "id": "light",
+  "name": "Light",
+  "extends": "dark",
+  "description": "Clean daylight theme.",
+  "dark": false,
+  "colors": {
+    "side": "#ececef",
+    "base": "#f6f6f8",
+    "panel": "#ffffff",
+    "raised": "#f0f0f3",
+    "border": "#dcdce2",
+    "field": "#ffffff",
+    "field_border": "#c6c6cf",
+    "hover": "#e4e4e9",
+    "text": "#1d1d21",
+    "dim": "#65656f",
+    "accent": "#d9520b",
+    "accent_soft": "#fde3d5",
+    "accent_ink": "#9a3703",
+    "on_accent": "#ffffff",
+    "good": "#16844a",
+    "warning": "#a86400",
+    "error": "#cf2f35",
+    "window_shadow_color": "#00000028",
+    "popup_shadow_color": "#00000028"
+  }
+}
