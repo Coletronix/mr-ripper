@@ -1,5 +1,5 @@
 //! An audio CD to tagged files, with a cue sheet and a log.
-use super::{Context, WorkDir, finish_file};
+use super::{Context, WorkDir, expect_size, finish_file};
 use crate::ffmpeg::{self, AudioFormat as Encoding};
 use crate::job::Phase;
 use crate::names;
@@ -128,6 +128,7 @@ pub fn run(context: &Context<'_>, picked: &[u8], album: &Album, format: AudioFor
     job.send(Event::Step { name: "Getting ready".into() });
     let mut drive = Drive::open(path)?;
     let toc = drive.toc()?;
+    expect_size(disc, toc.leadout.into())?;
     let database = if context.settings.accurate_rip { accuraterip::fetch_best_effort(&toc, job) } else { None };
     if context.settings.accurate_rip && database.is_none() {
         job.info("This disc is not in the AccurateRip database");

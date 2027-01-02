@@ -13,7 +13,7 @@ use crate::job::{Job, JobSpec, Phase, Work};
 use crate::queue::{Resources, SlotGuard, Slots};
 use crate::settings::Settings;
 use crate::tools::Tools;
-use mrr_core::{Album, Disc, Error, EventSink, Progress, Result, Source, SpeedEma, Toc};
+use mrr_core::{Album, Disc, DiscKind, Error, EventSink, Progress, Result, SectorReader, Source, SpeedEma, Toc};
 use std::fs::File;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -48,6 +48,17 @@ pub fn run(job: &Job, settings: &Settings, tools: &Tools, resources: &Resources)
     result.map_err(|error| explain(error, &job.spec))
 }
 
+/// Fails when a disc of this size cannot be the one that was scanned.
+fn expect_size(disc: &Disc, sectors: u64) -> Result<()> {
+    // Where the drive did not tell the size, it was worked out from the titles and says nothing here.
+    let unit = if disc.kind == DiscKind::AudioCd { mrr_core::CD_SECTOR } else { mrr_core::SECTOR };
+    let told = disc.sectors > 0 && disc.bytes == disc.sectors * unit as u64;
+    if told && sectors > 0 && sectors != disc.sectors {
+        return Err(Error::other("There is another disc in the drive than when this rip was started. Put the right one in and rip it again."));
+    }
+    Ok(())
+}
+
 /// Says what happened, where the error itself only says what the system did.
 fn explain(error: Error, spec: &JobSpec) -> Error {
     match error {
@@ -75,6 +86,16 @@ impl Context<'_> {
     }
     fn reader(&self) -> Arc<Slots> {
         self.resources.reader(self.source())
+    }
+    /// To be called once the drive is this job's: a job that waited may find another disc in it, and would give that the
+    /// old one's names.
+    fn same_disc(&self) -> Result<()> {
+        let Source::Drive(path) = self.source() else { return Ok(()) };
+        // An audio CD's table of contents is compared when it is read.
+        if self.job.spec.disc.kind == DiscKind::AudioCd {
+            return Ok(());
+        }
+        expect_size(&self.job.spec.disc, mrr_device::Drive::open(path)?.sector_count())
     }
     /// Give the drive back without ejecting yet, while post-processing writes the final files. Returns what tells
     /// this disc apart, so that the tray is opened later only if it still holds the same one.
@@ -283,6 +304,17 @@ impl Meter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_disc_is_noticed() {
+        let disc = Disc { sectors: 1000, bytes: 1000 * 2048, ..Default::default() };
+        assert!(expect_size(&disc, 1000).is_ok());
+        assert!(expect_size(&disc, 1001).is_err());
+        assert!(expect_size(&disc, 0).is_ok(), "the drive does not say");
+        assert!(expect_size(&Disc { bytes: 5, ..disc.clone() }, 1001).is_ok(), "only a guess");
+        let cd = Disc { kind: DiscKind::AudioCd, bytes: 1000 * 2352, ..disc };
+        assert!(expect_size(&cd, 1001).is_err());
+    }
 
     #[test]
     fn only_our_own_abandoned_work_is_deleted() {

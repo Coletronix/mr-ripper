@@ -127,6 +127,7 @@ pub fn run_iso(context: &Context<'_>, requested_name: &str) -> Result<()> {
     let reader = context.reader();
     let slot = reader.acquire(&job.cancel)?;
     job.set_phase(Phase::Reading);
+    context.same_disc()?;
     if disc.bytes > 0 {
         context.need_space(disc.bytes)?;
     }
@@ -216,6 +217,7 @@ pub fn run(context: &Context<'_>) -> Result<()> {
     let reader = context.reader();
     let slot = reader.acquire(&job.cancel)?;
     job.set_phase(Phase::Reading);
+    context.same_disc()?;
     if disc.bytes > 0 {
         context.need_space(disc.bytes)?;
     }

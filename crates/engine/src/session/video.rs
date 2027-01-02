@@ -138,6 +138,7 @@ pub fn run(context: &Context<'_>, picks: &[TitlePick], format: VideoFormat) -> R
     let reader = context.reader();
     let slot = reader.acquire(&job.cancel)?;
     job.set_phase(Phase::Reading);
+    context.same_disc()?;
     context.need_space(bytes + largest)?;
     let work = WorkDir::new(&job.spec.out_dir, job.id)?;
     let reading = AtomicBool::new(true);

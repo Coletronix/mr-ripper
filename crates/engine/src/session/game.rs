@@ -96,6 +96,7 @@ fn run_inner(
     let reader = context.reader();
     let slot = reader.acquire(&job.cancel)?;
     job.set_phase(Phase::Reading);
+    context.same_disc()?;
 
     let mut iso_filename: Option<String> = None;
     let mut iso_path: Option<PathBuf> = None;
