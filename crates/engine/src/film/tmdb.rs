@@ -268,9 +268,8 @@ impl RawFilm {
 pub(crate) fn clean_search_name(raw: &str) -> (String, String) {
     let mut name = raw.trim().to_owned();
     for ext in [".mkv", ".mp4", ".avi", ".m4v", ".mov"] {
-        if name.len() > ext.len() && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext) {
-            name.truncate(name.len() - ext.len());
-            name = name.trim().to_owned();
+        if let Some(stem) = without_ending(&name, ext) {
+            name = stem.trim().to_owned();
             break;
         }
     }
@@ -290,6 +289,12 @@ pub(crate) fn clean_search_name(raw: &str) -> (String, String) {
     (cleaned, year)
 }
 
+/// The text before an ASCII ending in any case, unless nothing is left. Names may hold letters of several bytes.
+fn without_ending<'a>(name: &'a str, ending: &str) -> Option<&'a str> {
+    let (stem, tail) = name.split_at_checked(name.len().checked_sub(ending.len())?)?;
+    (!stem.is_empty() && tail.eq_ignore_ascii_case(ending)).then_some(stem)
+}
+
 fn strip_rip_suffix(name: &str) -> String {
     let trimmed = name.trim();
     // Trailing `_t00`, `_t01`, ... from MakeMKV file stems.
@@ -301,18 +306,19 @@ fn strip_rip_suffix(name: &str) -> String {
     }
     // Trailing `-FPL_MainFeature` or `-(NB1|B1|C1|D1|E1|A1)`.
     for pat in ["-fpl_mainfeature", " fpl_mainfeature", "-nb1", "-a1", "-b1", "-c1", "-d1", "-e1"] {
-        if trimmed.len() > pat.len() && trimmed[trimmed.len() - pat.len()..].eq_ignore_ascii_case(pat) {
-            return trimmed[..trimmed.len() - pat.len()].trim().to_owned();
+        if let Some(stem) = without_ending(trimmed, pat) {
+            return stem.trim().to_owned();
         }
     }
     // Trailing `[ -]BLU-RAY`, `[ -]BLURAY`, `[ -]DVD`, `[ -]4K`.
     for pat in [" - blu-ray", " - bluray", " - dvd", " - 4k", "-blu-ray", "-bluray", "-dvd", " blu-ray", " bluray"] {
-        if trimmed.len() > pat.len() && trimmed[trimmed.len() - pat.len()..].eq_ignore_ascii_case(pat) {
-            return trimmed[..trimmed.len() - pat.len()].trim().to_owned();
+        if let Some(stem) = without_ending(trimmed, pat) {
+            return stem.trim().to_owned();
         }
     }
     // Trailing `[ -]DISC[ -]<digits>` or `[ -]DISK[ -]<digits>`.
-    let lower = trimmed.to_lowercase();
+    // ASCII only: other letters can change their length, and the positions are used in the original.
+    let lower = trimmed.to_ascii_lowercase();
     for marker in [" disc ", " disk ", "-disc-", "-disk-", " disc-", " disk-", "-disc ", "-disk "] {
         if let Some(pos) = lower.rfind(marker) {
             let digits = trimmed[pos + marker.len()..].trim();
@@ -351,13 +357,12 @@ fn normalise_spacing(input: &str) -> String {
 fn strip_edition_suffixes(name: &str) -> String {
     let mut cur = name.trim().to_owned();
     loop {
-        let lower = cur.to_lowercase();
         let mut stripped = None;
         for suffix in EDITION_SUFFIXES {
             for sep in [" - ", " "] {
                 let tail = format!("{sep}{suffix}");
-                if lower.len() > tail.len() && lower.ends_with(&tail) {
-                    let candidate = cur[..cur.len() - tail.len()].trim().to_owned();
+                if let Some(stem) = without_ending(&cur, &tail) {
+                    let candidate = stem.trim().to_owned();
                     if !candidate.is_empty() {
                         stripped = Some(candidate);
                         break;
@@ -396,7 +401,7 @@ fn fallback_queries(cleaned: &str) -> Vec<String> {
         push(stem.trim().to_owned());
     }
     // Possessive studio prefixes on disc labels ("Marvel's The Avengers" -> "The Avengers").
-    let lower = cleaned.to_lowercase();
+    let lower = cleaned.to_ascii_lowercase();
     for prefix in STUDIO_PREFIXES {
         if lower.starts_with(prefix) && cleaned.len() > prefix.len() {
             push(cleaned[prefix.len()..].to_owned());
@@ -518,7 +523,12 @@ impl Tmdb {
             return Ok((best_found, film));
         }
         for alt in fallback_queries(&cleaned) {
-            let (found, film) = self.try_identify(&alt, &alt, eff_year, length)?;
+            let (found, film) = match self.try_identify(&alt, &alt, eff_year, length) {
+                Ok(answer) => answer,
+                // What was found before is still worth showing.
+                Err(_) if !best_found.is_empty() => break,
+                Err(error) => return Err(error),
+            };
             if film.is_some() {
                 return Ok((found, film));
             }
@@ -584,6 +594,8 @@ pub(crate) mod tests {
                 while lines.next().is_some_and(|line| !line.unwrap().is_empty()) {}
                 let (status, body) = match path.split('?').next().unwrap() {
                     _ if !path.starts_with("/t/") && !path.contains("api_key=right") => ("401 Unauthorized", "{}".to_owned()),
+                    // A retry without the edition that gets no answer.
+                    "/search/movie" if path.contains("Offline") && !path.contains("Unrated") => ("500 Internal Server Error", "{}".to_owned()),
                     "/search/movie" => ("200 OK", SEARCH.to_owned()),
                     "/movie/77" => ("200 OK", DETAILS.to_owned()),
                     "/movie/76" => ("200 OK", r#"{"id":76,"title":"World","runtime":124,"release_date":"2015-06-06"}"#.to_owned()),
@@ -646,6 +658,26 @@ pub(crate) mod tests {
         assert_eq!(fallback_queries("Hitman Unrated"), ["Hitman"]);
         assert_eq!(fallback_queries("SHREK 1 3D"), ["SHREK 1", "SHREK"]);
         assert_eq!(fallback_queries("Marvel's The Avengers"), ["The Avengers"]);
+    }
+
+    #[test]
+    fn titles_in_any_script_are_cleaned() {
+        for name in ["Amélie", "Léon", "Pokémon", "Les Misérables", "千と千尋の神隠し", "é", "İİİİ"] {
+            assert_eq!(clean_search_name(name), (name.into(), "".into()));
+            assert_eq!(clean_search_name(&format!("{name} DISC 1")).0, name);
+            assert_eq!(clean_search_name(&format!("{name}_t00.MKV")).0, name);
+            assert_eq!(clean_search_name(&format!("{name} - Bluray")).0, name);
+            assert!(fallback_queries(name).is_empty());
+            assert_eq!(fallback_queries(&format!("{name} Unrated")), [name]);
+        }
+        assert_eq!(fallback_queries("Disney's Æon İ"), ["Æon İ"]);
+    }
+
+    #[test]
+    fn a_failed_retry_keeps_what_was_found() {
+        let (tmdb, _) = server();
+        let (found, film) = tmdb.identify("World: Part 2 Offline Unrated", "", Duration::from_secs(45 * 60)).unwrap();
+        assert_eq!((found.len(), film), (3, None));
     }
 
     #[test]

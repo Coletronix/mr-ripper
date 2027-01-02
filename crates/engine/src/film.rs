@@ -104,7 +104,7 @@ impl Known {
 /// Where films are looked up.
 #[derive(Clone, Debug)]
 pub enum Database {
-    /// TMDB first (built-in key), falling back to Wikidata, Wikipedia and IMDb if TMDB is unavailable.
+    /// TMDB first (built-in key), falling back to Wikidata, Wikipedia and IMDb if TMDB is unavailable or leaves doubt.
     Auto { tmdb: Tmdb, fallback: Wikidata },
     Wikidata(Wikidata),
     Tmdb(Tmdb),
@@ -115,7 +115,12 @@ impl Database {
     pub fn identify(&self, name: &str, year: &str, length: Duration) -> Result<(Vec<Candidate>, Option<Film>)> {
         match self {
             Self::Auto { tmdb, fallback } => match tmdb.identify(name, year, length) {
-                Ok((found, film)) if !found.is_empty() || film.is_some() => Ok((found, film)),
+                Ok((found, Some(film))) => Ok((found, Some(film))),
+                // Wikidata knows the lengths of several cuts, TMDB only one. TMDB still has the better description.
+                Ok((found, None)) if !found.is_empty() => {
+                    let film = fallback.identify(name, year, length).ok().and_then(|(_, film)| film);
+                    Ok((found, film.map(|film| tmdb.film(film.tmdb).unwrap_or(film))))
+                }
                 Ok(empty) => fallback
                     .identify(name, year, length)
                     .ok()
@@ -387,8 +392,14 @@ mod tests {
         assert_eq!((film.tmdb, film.logo.as_deref(), film.backdrop.as_deref()), (77, Some("/l.png"), Some("/b.jpg")));
         assert_eq!(db.picture("/p.jpg").unwrap(), b"poster");
 
+        // TMDB has one length only; Wikidata knows the longer cut, and the description still comes from TMDB.
+        let (tmdb, _) = tmdb::tests::server();
+        let cuts = Database::Auto { tmdb, fallback: wikidata::tests::stub_for_id(77, "World: Part 2", "128|150") };
+        let (found, film) = cuts.identify("World Part 2", "", Duration::from_secs(150 * 60)).unwrap();
+        assert_eq!((found.len(), film.unwrap().logo.as_deref()), (3, Some("/l.png")));
+
         // When TMDB rejects or fails, Auto falls back cleanly to Wikidata.
-        let wd = wikidata::tests::stub_for_id(77, "Fallback Film");
+        let wd = wikidata::tests::stub_for_id(77, "Fallback Film", "128");
         let fallback_db = Database::Auto { tmdb: tmdb::tests::broken(), fallback: wd };
         assert_eq!(fallback_db.film(77).unwrap().title, "Fallback Film");
     }

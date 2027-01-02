@@ -567,9 +567,9 @@ pub(crate) mod tests {
         (Wikidata { server, wikipedia: None, wikipedia_search: None, imdb: None, enrich: false }, asked)
     }
 
-    pub(crate) fn stub_for_id(tmdb: u64, title: &str) -> Wikidata {
+    pub(crate) fn stub_for_id(tmdb: u64, title: &str, minutes: &str) -> Wikidata {
         let body = format!(
-            r#"{{"head":{{"vars":["rank"]}},"results":{{"bindings":[{{"tmdb":{{"type":"literal","value":"{tmdb}"}},"label":{{"type":"literal","value":"{title}"}},"years":{{"type":"literal","value":"2018"}},"minutes":{{"type":"literal","value":"128"}}}}]}}}}"#
+            r#"{{"head":{{"vars":["rank"]}},"results":{{"bindings":[{{"tmdb":{{"type":"literal","value":"{tmdb}"}},"label":{{"type":"literal","value":"{title}"}},"years":{{"type":"literal","value":"2018"}},"minutes":{{"type":"literal","value":"{minutes}"}}}}]}}}}"#
         );
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = format!("http://{}", listener.local_addr().unwrap());
