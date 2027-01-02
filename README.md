@@ -21,9 +21,10 @@ or a tagged album. For Linux, Windows and macOS, written in Rust.
 - **Backs up whole discs** to rip from later, without the disc. Backups stay listed, and folders of backups made with
   MakeMKV can be added to the list.
 - **Names films for Jellyfin** if you want: `Film (2018)/Film (2018) - DVD.mkv`, extras in an `Extras` folder
-  (Settings, File names). It finds the film and its year on [Wikidata](https://www.wikidata.org), without an account,
-  and writes a `movie.nfo` from which Jellyfin gets the description and pictures. To have those in the folder right away,
-  add a free key from [TMDB](https://www.themoviedb.org).
+  (Settings, File names). It looks up the film on [TMDB](https://www.themoviedb.org) automatically without an account
+  (with [Wikidata](https://www.wikidata.org) as a fallback), and writes a full `movie.nfo` plus poster (`folder.jpg`),
+  backdrop (`backdrop.jpg`, `landscape.jpg`) and clearlogo (`logo.png`) right beside the movie. You can still supply
+  your own TMDB key in Settings if you prefer.
 - **Tells you when it is done.** A message on your phone, a post on Discord or Slack, any webhook, or a script of yours,
   for whatever you pick: a finished queue, a failed rip, a disc that needs you. Set it up under **Plugins**; no code and no
   accounts of ours. [More kinds can be added](docs/plugins.md) with a small text file.

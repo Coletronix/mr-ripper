@@ -42,8 +42,8 @@ SOURCE is a drive, a disc image or a folder; the first drive when left out.
       --name TEXT              the film's, show's, or game's name for file names
       --year YEAR
       --jellyfin               name films the way Jellyfin likes: Film (2018) - DVD.mkv
-                               (movie.nfo and poster are fetched automatically without a login;
-                               set TMDB_KEY or a key in settings to also save TMDB backdrops/logos)
+                               (movie.nfo, poster, backdrop, landscape and logo are fetched
+                               automatically via TMDB; set TMDB_KEY to use your own key)
       --tmdb NUMBER            which film it is, by its number at themoviedb.org
       --engine NAME            auto native makemkv
       --offline                do not look anything up online

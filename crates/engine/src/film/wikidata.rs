@@ -11,7 +11,7 @@ use std::time::Duration;
 
 const SERVER: &str = "https://query.wikidata.org/sparql";
 const WIKIPEDIA: &str = "https://en.wikipedia.org/api/rest_v1/page/summary";
-const WIKIPEDIA_SEARCH: &str = "https://en.wikipedia.org/w/api.php";
+pub(super) const WIKIPEDIA_SEARCH: &str = "https://en.wikipedia.org/w/api.php";
 const IMDB_SUGGESTION: &str = "https://v3.sg.media-imdb.com/suggestion";
 /// How long to wait when the server asks for it. Longer than that is the user's decision.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -481,7 +481,7 @@ fn fetch_wikipedia_summary(base: &str, slug: &str) -> Option<WikiSummary> {
     serde_json::from_str(&text).ok()
 }
 
-fn fetch_wikipedia_suggestion(base: &str, query: &str) -> Option<String> {
+pub(super) fn fetch_wikipedia_suggestion(base: &str, query: &str) -> Option<String> {
     let srsearch = format!("{query} film");
     let mut resp = agent()
         .get(base)
@@ -517,7 +517,7 @@ fn wiki_page(url: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -565,6 +565,37 @@ mod tests {
             }
         });
         (Wikidata { server, wikipedia: None, wikipedia_search: None, imdb: None, enrich: false }, asked)
+    }
+
+    pub(crate) fn stub_for_id(tmdb: u64, title: &str, minutes: &str) -> Wikidata {
+        let body = format!(
+            r#"{{"head":{{"vars":["rank"]}},"results":{{"bindings":[{{"tmdb":{{"type":"literal","value":"{tmdb}"}},"label":{{"type":"literal","value":"{title}"}},"years":{{"type":"literal","value":"2018"}},"minutes":{{"type":"literal","value":"{minutes}"}}}}]}}}}"#
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(1) {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                if length > 0 {
+                    let mut discard = vec![0; length];
+                    let _ = reader.read_exact(&mut discard);
+                }
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        Wikidata { server, wikipedia: None, wikipedia_search: None, imdb: None, enrich: false }
     }
 
     #[test]

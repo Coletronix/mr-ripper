@@ -24,7 +24,9 @@ pub fn line(app: &mut App, ui: &mut Ui) {
         (Some((film, name)), _) => (
             Some(icons::CHECK_CIRCLE),
             t().good,
-            if film.has_details() && film.poster.is_some() {
+            if film.has_details() && film.poster.is_some() && (film.backdrop.is_some() || film.logo.is_some()) {
+                format!("{name}, with details and artwork")
+            } else if film.has_details() && film.poster.is_some() {
                 format!("{name}, with details and poster")
             } else if film.has_details() {
                 format!("{name}, with details")
@@ -80,20 +82,20 @@ pub fn lookup(app: &mut App, ui: &mut Ui) {
     kit::switch(
         ui,
         &mut app.state.settings.film_lookup,
-        "Fetch movie metadata and poster automatically",
-        "Free, no login or API key needed. Uses Wikidata, Wikipedia, and IMDb public artwork",
+        "Fetch movie metadata and artwork automatically",
+        "Works out of the box with no login or API key needed. Uses TMDB, with Wikidata, Wikipedia, and IMDb as fallback",
     );
     if !app.state.settings.film_lookup {
         return;
     }
     kit::dim(
         ui,
-        "Fills in the film's name and year and saves movie.nfo (plot, genres, directors, cast, age rating, studios, IMDb/TMDB IDs) plus folder.jpg (poster) beside the ripped movie.",
+        "Fills in the film's name and year and saves movie.nfo (plot, tagline, rating, genres, directors, cast, age rating, studios, tags, trailers, IMDb/TMDB IDs) plus folder.jpg (poster), backdrop.jpg, landscape.jpg, and logo.png beside the ripped movie.",
     );
-    kit::section(ui, "Extra backdrops and logos from TMDB (optional)");
+    kit::section(ui, "Custom TMDB API key (optional)");
     kit::dim(
         ui,
-        "Not required. If you also want TMDB backdrops and clearlogos saved beside the movie, you can paste a TMDB key below.",
+        "Not required. A built-in TMDB key is already included; paste your own key below only if you prefer to use your own TMDB account.",
     );
     ui.add_space(2.0);
     ui.horizontal(|ui| {

@@ -1,7 +1,7 @@
-//! Finding out which film a disc holds, so that Jellyfin, Kodi and Plex show its details and poster automatically.
+//! Finding out which film a disc holds, so that Jellyfin, Kodi and Plex show its details and artwork automatically.
 //!
-//! Works out of the box without any account, login or API key using Wikidata, Wikipedia and IMDb public artwork;
-//! an optional TMDB key can still be supplied for TMDB backdrops and logos.
+//! Uses The Movie Database (TMDB) out of the box with a built-in API key (or a custom TMDB key when configured),
+//! and falls back to Wikidata, Wikipedia and IMDb public artwork if TMDB is unavailable.
 pub mod tmdb;
 pub mod wikidata;
 
@@ -51,6 +51,8 @@ impl Film {
     /// True when descriptive fields beyond bare database IDs have been populated.
     pub fn has_details(&self) -> bool {
         !self.plot.is_empty()
+            || !self.tagline.is_empty()
+            || self.rating > 0.0
             || !self.genres.is_empty()
             || !self.directors.is_empty()
             || !self.actors.is_empty()
@@ -68,12 +70,12 @@ pub struct Candidate {
 
 /// A film with everything a disc is compared with.
 #[derive(Clone, Debug, Default)]
-struct Known {
-    film: Film,
+pub(crate) struct Known {
+    pub(crate) film: Film,
     /// All it is called.
-    names: Vec<String>,
+    pub(crate) names: Vec<String>,
     /// More than one when there are several cuts.
-    minutes: Vec<u32>,
+    pub(crate) minutes: Vec<u32>,
 }
 
 impl From<Film> for Known {
@@ -83,7 +85,7 @@ impl From<Film> for Known {
 }
 
 impl Known {
-    fn fits(&self, length: Duration) -> bool {
+    pub(crate) fn fits(&self, length: Duration) -> bool {
         // PAL discs play at 25 fps (4% faster than 24 fps NTSC), and Wikidata sometimes records
         // the PAL runtime for a film whose NTSC disc is 4% longer. Keep the reverse-PAL slack
         // tight (2 min) so an ordinary shorter cut cannot stretch to match an extended cut.
@@ -102,6 +104,8 @@ impl Known {
 /// Where films are looked up.
 #[derive(Clone, Debug)]
 pub enum Database {
+    /// TMDB first (built-in key), falling back to Wikidata, Wikipedia and IMDb if TMDB is unavailable or leaves doubt.
+    Auto { tmdb: Tmdb, fallback: Wikidata },
     Wikidata(Wikidata),
     Tmdb(Tmdb),
 }
@@ -110,6 +114,20 @@ impl Database {
     /// Searches, and says which film it is when that is beyond doubt: the length has to fit as well as the name.
     pub fn identify(&self, name: &str, year: &str, length: Duration) -> Result<(Vec<Candidate>, Option<Film>)> {
         match self {
+            Self::Auto { tmdb, fallback } => match tmdb.identify(name, year, length) {
+                Ok((found, Some(film))) => Ok((found, Some(film))),
+                // Wikidata knows the lengths of several cuts, TMDB only one. TMDB still has the better description.
+                Ok((found, None)) if !found.is_empty() => {
+                    let film = fallback.identify(name, year, length).ok().and_then(|(_, film)| film);
+                    Ok((found, film.map(|film| tmdb.film(film.tmdb).unwrap_or(film))))
+                }
+                Ok(empty) => fallback
+                    .identify(name, year, length)
+                    .ok()
+                    .filter(|(found, film)| !found.is_empty() || film.is_some())
+                    .map_or(Ok(empty), Ok),
+                Err(tmdb_err) => fallback.identify(name, year, length).or(Err(tmdb_err)),
+            },
             Self::Wikidata(database) => database.identify(name, year, length),
             Self::Tmdb(database) => database.identify(name, year, length),
         }
@@ -118,20 +136,24 @@ impl Database {
     /// The film with this number at TMDB, which both know.
     pub fn film(&self, id: u64) -> Result<Film> {
         match self {
+            Self::Auto { tmdb, fallback } => tmdb.film(id).or_else(|tmdb_err| fallback.film(id).or(Err(tmdb_err))),
             Self::Wikidata(database) => database.film(id),
             Self::Tmdb(database) => database.film(id),
         }
     }
 
-    /// The source of TMDB backdrops/logos, if the user configured a TMDB key.
+    /// The TMDB client, when TMDB is active (built-in or user-supplied key).
     pub fn tmdb(&self) -> Option<&Tmdb> {
-        if let Self::Tmdb(database) = self { Some(database) } else { None }
+        match self {
+            Self::Auto { tmdb, .. } | Self::Tmdb(tmdb) => Some(tmdb),
+            Self::Wikidata(_) => None,
+        }
     }
 
     /// Download a poster, backdrop, or logo from either TMDB or a direct public image URL.
     pub fn picture(&self, path: &str) -> Result<Vec<u8>> {
         match self {
-            Self::Tmdb(database) if !path.starts_with("http://") && !path.starts_with("https://") => database.picture(path),
+            Self::Auto { tmdb, .. } | Self::Tmdb(tmdb) if !path.starts_with("http://") && !path.starts_with("https://") => tmdb.picture(path),
             // A TMDB path kept from when a key was set: TMDB's image server needs no key.
             _ if path.starts_with('/') => fetch_picture(&format!("https://image.tmdb.org/t/p/original{path}")),
             _ => fetch_picture(path),
@@ -188,9 +210,29 @@ fn agent() -> ureq::Agent {
 }
 
 /// Letters and digits only, and no small words, so that "The World: Part 2" and "WORLD PART 2" are the same.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let words = text.split_whitespace().map(|word| word.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>());
     words.filter(|word| !matches!(word.as_str(), "the" | "a" | "an" | "and")).collect()
+}
+
+/// Looser comparison for disc labels that drop possessives ("Assassin Creed" vs "Assassin's Creed"),
+/// spell out abbreviations ("Volume" vs "Vol."), or omit structural words ("Chapter", "Episode", "Part").
+fn plain_loose(text: &str) -> String {
+    text.split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}')
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let lower = w.to_lowercase();
+            let stripped = lower.strip_suffix("'s").or_else(|| lower.strip_suffix("\u{2019}s")).unwrap_or(&lower);
+            let clean: String = stripped.chars().filter(|c| c.is_alphanumeric()).collect();
+            if clean == "volume" { "vol".to_owned() } else { clean }
+        })
+        .filter(|w| !w.is_empty() && !matches!(w.as_str(), "the" | "a" | "an" | "and" | "chapter" | "episode" | "part"))
+        .collect()
+}
+
+/// The subtitle part of a title ("Star Wars: The Force Awakens" -> "The Force Awakens").
+fn subtitle(title: &str) -> Option<&str> {
+    title.split_once(':').or_else(|| title.split_once(" - ")).map(|(_, sub)| sub.trim()).filter(|s| !s.is_empty())
 }
 
 /// Of the films with the right length, the one with the same name, or the only one whose name goes on from there: labels
@@ -200,6 +242,7 @@ fn choose(mut known: Vec<Known>, name: &str, length: Duration) -> Option<Film> {
     if wanted.is_empty() {
         return None;
     }
+    let wanted_loose = plain_loose(name);
     let base = wanted.trim_end_matches(|c: char| c.is_ascii_digit());
     // The first film of a series, seen before the lengths narrow the search down: a sequel comes out after it.
     let first_year = known.iter().find(|film| film.names.iter().any(|n| plain(n) == base)).map(|film| film.film.year().to_owned());
@@ -215,6 +258,30 @@ fn choose(mut known: Vec<Known>, name: &str, length: Duration) -> Option<Film> {
     }
     if let Some(found) = only(&longer) {
         return Some(found);
+    }
+    if !wanted_loose.is_empty() {
+        let same_loose = |film: &Known| film.names.iter().any(|n| plain_loose(n) == wanted_loose);
+        if known.iter().any(same_loose) {
+            return only(&same_loose);
+        }
+    }
+    // Disc labels sometimes carry only the subtitle ("The Force Awakens" for "Star Wars: The Force Awakens").
+    if wanted.len() >= 6 {
+        let sub_match = |film: &Known| {
+            film.names.iter().any(|n| {
+                subtitle(n).is_some_and(|sub| plain(sub) == wanted || (!wanted_loose.is_empty() && plain_loose(sub) == wanted_loose))
+            })
+        };
+        if let Some(found) = only(&sub_match) {
+            return Some(found);
+        }
+    }
+    // Disc labels occasionally number the first film of a series ("SHREK 1" -> "Shrek").
+    if base.len() >= 4 && wanted.strip_prefix(base) == Some("1") {
+        let first = |film: &Known| film.names.iter().any(|n| plain(n) == base);
+        if let Some(found) = only(&first) {
+            return Some(found);
+        }
     }
     // DVD labels often number sequels ("PIRATES_OF_THE_CARIBBEAN_2") when the real title has a
     // subtitle ("Pirates of the Caribbean: Dead Man's Chest"). If dropping trailing sequel digits
@@ -296,6 +363,13 @@ mod tests {
             "a sequel comes out after the first film"
         );
         assert_eq!(chosen(&[dated("Alien", 1, "1979-05-25"), dated("Aliens", 2, "1986-07-18")], "ALIEN_2"), Some(2));
+        // Real-world disc labels: dropped possessives, Volume vs Vol., missing Chapter, subtitle-only, and numbered first film.
+        assert_eq!(chosen(&[film("Assassin's Creed", 121856)], "Assassin Creed"), Some(121856));
+        assert_eq!(chosen(&[film("A Dog's Purpose", 381289)], "A Dogs Purpose"), Some(381289));
+        assert_eq!(chosen(&[film("Guardians of the Galaxy Vol. 3", 447365)], "Guardians of the Galaxy Volume 3"), Some(447365));
+        assert_eq!(chosen(&[film("John Wick: Chapter 3 - Parabellum", 458156)], "John Wick 3 - Parabellum"), Some(458156));
+        assert_eq!(chosen(&[film("Star Wars: The Force Awakens", 140607)], "The Force Awakens"), Some(140607));
+        assert_eq!(chosen(&[film("Shrek", 808)], "Shrek 1"), Some(808));
     }
 
     #[test]
@@ -306,5 +380,27 @@ mod tests {
         assert!(known(&[89, 94]).fits(Duration::from_secs(97 * 60)));
         assert!(!known(&[89]).fits(Duration::from_secs(97 * 60)));
         assert!(!known(&[0]).fits(Duration::from_secs(60)), "an unknown length");
+    }
+
+    #[test]
+    fn auto_database_prefers_tmdb_and_falls_back_on_error() {
+        let (tmdb, _) = tmdb::tests::server();
+        let db = Database::Auto { tmdb, fallback: Wikidata::default() };
+        assert!(db.tmdb().is_some());
+        let (_, film) = db.identify("World: Part 2", "2018", Duration::from_secs(128 * 60)).unwrap();
+        let film = film.unwrap();
+        assert_eq!((film.tmdb, film.logo.as_deref(), film.backdrop.as_deref()), (77, Some("/l.png"), Some("/b.jpg")));
+        assert_eq!(db.picture("/p.jpg").unwrap(), b"poster");
+
+        // TMDB has one length only; Wikidata knows the longer cut, and the description still comes from TMDB.
+        let (tmdb, _) = tmdb::tests::server();
+        let cuts = Database::Auto { tmdb, fallback: wikidata::tests::stub_for_id(77, "World: Part 2", "128|150") };
+        let (found, film) = cuts.identify("World Part 2", "", Duration::from_secs(150 * 60)).unwrap();
+        assert_eq!((found.len(), film.unwrap().logo.as_deref()), (3, Some("/l.png")));
+
+        // When TMDB rejects or fails, Auto falls back cleanly to Wikidata.
+        let wd = wikidata::tests::stub_for_id(77, "Fallback Film", "128");
+        let fallback_db = Database::Auto { tmdb: tmdb::tests::broken(), fallback: wd };
+        assert_eq!(fallback_db.film(77).unwrap().title, "Fallback Film");
     }
 }
