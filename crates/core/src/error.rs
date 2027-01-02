@@ -28,9 +28,19 @@ pub enum Error {
     #[error("malformed disc structure: {0}")]
     Malformed(String),
     #[error("{0}")]
-    Io(#[from] std::io::Error),
+    Io(std::io::Error),
     #[error("{0}")]
     Other(String),
+}
+
+/// A reader of files on a disc can only answer with an `io::Error`; what the drive said is inside.
+impl From<std::io::Error> for Error {
+    fn from(error: std::io::Error) -> Self {
+        match error.downcast::<Self>() {
+            Ok(inner) => inner,
+            Err(error) => Self::Io(error),
+        }
+    }
 }
 
 impl Error {
@@ -39,5 +49,16 @@ impl Error {
     }
     pub fn malformed(message: impl Into<String>) -> Self {
         Self::Malformed(message.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_drive_said_survives_an_io_error() {
+        assert!(matches!(Error::from(std::io::Error::other(Error::NoDisc)), Error::NoDisc));
+        assert!(matches!(Error::from(std::io::Error::other("x")), Error::Io(_)));
     }
 }

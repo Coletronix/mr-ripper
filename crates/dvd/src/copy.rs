@@ -7,7 +7,7 @@ use crate::mpeg::{
 };
 use crate::reader::VtsVobMap;
 use crate::vobsub::{SubpictureInfo, SubtitleSink};
-use mrr_core::{CancelToken, Error, Event, EventSink, LogLevel, Progress, Result, SECTOR, SectorReader, SpeedEma};
+use mrr_core::{CancelToken, Error, Event, EventSink, LogLevel, Presence, Progress, Result, SECTOR, SectorReader, SpeedEma};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -36,6 +36,8 @@ pub struct CopyStats {
     pub padding_packs: u64,
     /// Sectors that were read but hold no MPEG pack, such as zeros; they are left out.
     pub dropped_sectors: u64,
+    /// What could be read so far, to notice when the disc is gone.
+    presence: Presence,
 }
 
 /// One cell in a title's PGC sequence, ready for angle selection and playback.
@@ -481,6 +483,7 @@ fn copy_sector_run(
 
         match source.read_sectors(disc_lba, slice) {
             Ok(()) => {
+                stats.presence.saw(disc_lba);
                 for i in 0..batch_n {
                     let vts_sec = cur + i as u64;
                     let abs_lba = disc_lba + i as u64;
@@ -513,8 +516,11 @@ fn copy_sector_run(
                 }
                 cur += batch_n as u64;
             }
-            Err(e @ (Error::Cancelled | Error::Protected { .. })) => return Err(e),
+            Err(e @ (Error::Cancelled | Error::NoDisc | Error::Protected { .. })) => return Err(e),
             Err(_) => {
+                // Without a disc every sector looks bad, and the rest of the film would become padding.
+                stats.presence.check_reader(source)?;
+                let bad_before = stats.bad_sectors;
                 // Fall back to sector-by-sector reads with retries so one bad sector never drops a 64-sector batch.
                 for i in 0..batch_n {
                     cancel.check()?;
@@ -531,6 +537,7 @@ fn copy_sector_run(
                     let mut pack = [0u8; SECTOR];
                     match read_single_sector_with_retry(source, abs_lba, &mut pack, cancel)? {
                         SingleRead::Clean => {
+                            stats.presence.saw(abs_lba);
                             stats.sectors_read += 1;
                             process_pack(
                                 vts_sec,
@@ -545,6 +552,7 @@ fn copy_sector_run(
                             )?;
                         }
                         SingleRead::Recovered => {
+                            stats.presence.saw(abs_lba);
                             stats.sectors_read += 1;
                             stats.recovered_sectors += 1;
                             sink.send(Event::SectorIssue {
@@ -580,6 +588,9 @@ fn copy_sector_run(
                     }
                     last_done = vts_sec;
                     progress.advance(SECTOR as u64, abs_lba);
+                }
+                if stats.bad_sectors > bad_before {
+                    stats.presence.check_reader(source)?;
                 }
                 cur += batch_n as u64;
             }
@@ -679,7 +690,7 @@ fn read_single_sector_with_retry(
                     SingleRead::Recovered
                 });
             }
-            Err(e @ (Error::Cancelled | Error::Protected { .. })) => return Err(e),
+            Err(e @ (Error::Cancelled | Error::NoDisc | Error::Protected { .. })) => return Err(e),
             Err(_) => {}
         }
     }

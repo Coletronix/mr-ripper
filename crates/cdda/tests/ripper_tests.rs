@@ -68,6 +68,8 @@ struct FakeCdDrive {
     last_read_lba: Option<i32>,
     cached_last: Option<(Vec<u8>, Option<Vec<u8>>)>,
     faults: HashMap<i32, Fault>,
+    /// From this read on there is no disc; the error says so, or only that the drive does not answer.
+    out_after: Option<(usize, bool)>,
 }
 
 impl FakeCdDrive {
@@ -88,6 +90,7 @@ impl FakeCdDrive {
             last_read_lba: None,
             cached_last: None,
             faults: HashMap::new(),
+            out_after: None,
         }
     }
 
@@ -147,6 +150,11 @@ impl CdDrive for FakeCdDrive {
     fn read_audio(&mut self, lba: i32, count: u32, c2: bool) -> Result<CdAudio> {
         let call_idx = self.read_calls;
         self.read_calls += 1;
+        if let Some((reads, says)) = self.out_after
+            && call_idx >= reads
+        {
+            return Err(if says { Error::NoDisc } else { Error::Other("SG_IO host error".into()) });
+        }
 
         let end_lba = lba + count as i32;
         if !self.allow_overread && (lba < 0 || end_lba > self.audio_sectors()) {
@@ -299,6 +307,25 @@ struct EventCollector {
 impl EventSink for EventCollector {
     fn send(&self, event: Event) {
         self.events.lock().unwrap().push(event);
+    }
+}
+
+#[test]
+fn a_cd_that_comes_out_is_not_ripped_as_silence() {
+    let toc = Toc { entries: vec![TocEntry { number: 1, control: 0, lba: 0 }], leadout: 200, first_session_leadout: None };
+    for mode in [RipMode::Fast, RipMode::Secure, RipMode::Paranoid] {
+        for says in [true, false] {
+            // In the middle, and when only the last block is left.
+            for reads in [3, if mode == RipMode::Paranoid { 21 } else { 7 }] {
+                let mut drive = FakeCdDrive::new(toc.clone(), make_disc_audio(200, 7));
+                drive.out_after = Some((reads, says));
+                let options = RipOptions { mode, ..Default::default() };
+                let mut out = MemoryOutput::default();
+                let result = rip(&mut drive, &toc, &options, &mut out, &EventCollector::default(), &CancelToken::new());
+                assert!(matches!(result, Err(Error::NoDisc)), "{mode:?}, {says}, {reads}: {:?}", result.map(|r| r.total_bad_sectors));
+                assert!(out.results.is_empty());
+            }
+        }
     }
 }
 

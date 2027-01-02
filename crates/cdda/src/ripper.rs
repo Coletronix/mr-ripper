@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use mrr_core::{
     AudioTrack, C2_BYTES, CD_SECTOR, CancelToken, CdAudio, CdDrive, Error, Event, EventSink,
-    Progress, Result, SpeedEma, Toc, TrackVerification,
+    Presence, Progress, Result, SpeedEma, Toc, TrackVerification,
 };
 use serde::{Deserialize, Serialize};
 
@@ -513,6 +513,7 @@ fn read_track_pass(
     let mut bad_sectors = 0u32;
     let mut warned_overread = false;
 
+    let mut presence = Presence::default();
     let audio_end = audio_end_lba as i32;
     let mut cur_lba = raw_first;
 
@@ -547,7 +548,11 @@ fn read_track_pass(
                     && audio.pcm.len() >= chunk_len as usize * CD_SECTOR
                 {
                     block_buf = Some(audio.pcm);
+                    presence.saw(cur_lba as u64);
+                } else {
+                    still_there(drive, &presence, cur_lba)?;
                 }
+                let bad_before = bad_sectors;
 
                 for i in 0..chunk_len {
                     cancel.check()?;
@@ -578,6 +583,9 @@ fn read_track_pass(
                     emitter.push_sector(&sector, &mut output)?;
                     progress.advance(1, Some(lba as u64), sink);
                 }
+                if bad_sectors > bad_before {
+                    still_there(drive, &presence, cur_lba)?;
+                }
                 cur_lba += chunk_len as i32;
             }
             RipMode::Secure | RipMode::Paranoid => {
@@ -607,6 +615,12 @@ fn read_track_pass(
                 } else {
                     None
                 };
+                if pass1.is_some() || matches!(pass2, Some(Some(_))) {
+                    presence.saw(cur_lba as u64);
+                } else {
+                    still_there(drive, &presence, cur_lba)?;
+                }
+                let bad_before = bad_sectors;
 
                 for i in 0..chunk_len {
                     cancel.check()?;
@@ -671,6 +685,10 @@ fn read_track_pass(
                     emitter.push_sector(&final_sector, &mut output)?;
                     progress.advance(1, Some(lba as u64), sink);
                 }
+                // It may also have come out in the middle of these.
+                if bad_sectors > bad_before {
+                    still_there(drive, &presence, cur_lba)?;
+                }
 
                 cur_lba += chunk_len as i32;
             }
@@ -717,6 +735,14 @@ fn read_edge_sector(
             [0u8; CD_SECTOR]
         }
     }
+}
+
+/// Whether the disc is still there, after a stretch of which nothing could be read.
+fn still_there(drive: &mut dyn CdDrive, presence: &Presence, lba: i32) -> Result<()> {
+    if let Err(Error::NoDisc) = drive.read_audio(lba, 1, false) {
+        return Err(Error::NoDisc);
+    }
+    presence.check(|known| drive.read_audio(known as i32, 1, false).map(|_| ()))
 }
 
 /// Keeps the last 2 contiguous accepted sectors for overlap comparison and jitter alignment.

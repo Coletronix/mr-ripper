@@ -266,6 +266,8 @@ fn read_all<'a>(
             }
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Err(error @ (Error::Protected { .. } | Error::MissingTool { .. } | Error::NoDisc)) => return Err(error),
+            // There will be none for the next title either.
+            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::StorageFull => return Err(Error::Io(error)),
             Err(error) => {
                 job.warn(&format!("{}: {error}", title.name));
                 failures.push(format!("{}: {error}", title.name));

@@ -911,6 +911,53 @@ fn css_scrambled_pack_gives_protected_error() {
     assert!(out.is_empty());
 }
 
+/// A disc that is pulled out after so many reads. `says` is whether the drive tells that, or only fails.
+struct PulledOut {
+    disc: MemSectorReader,
+    reads_left: u32,
+    says: bool,
+}
+
+impl SectorReader for PulledOut {
+    fn sector_count(&self) -> u64 {
+        self.disc.sector_count()
+    }
+    fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> Result<()> {
+        if self.reads_left == 0 {
+            return Err(if self.says { Error::NoDisc } else { Error::Other("SG_IO host error".into()) });
+        }
+        self.reads_left -= 1;
+        self.disc.read_sectors(lba, buf)
+    }
+}
+
+#[test]
+fn a_disc_that_is_taken_out_is_not_padded_to_the_end() {
+    let mut vob = make_nav_pack(0, 90_000, 180_000, 0, 3, 0, 0, 0, 0).to_vec();
+    for n in 0..299 {
+        vob.extend_from_slice(&make_video_pack(10_000 + n * 1_000, 90_000, None, 0x01, false));
+    }
+    let base_lba = 100;
+    let cell = SynthCell {
+        block_mode: 0,
+        block_type: 0,
+        interleaved: false,
+        stc_discontinuity: false,
+        bcd_time: [0, 0, 1, 0xC0],
+        first_sector: 0,
+        first_ilvu_end_sector: 0,
+        last_sector: 299,
+        vob_id: 1,
+        cell_id: 1,
+    };
+    let scan = build_single_title_scan(vec![cell], vob.len(), Some(vec![Extent { lba: base_lba, bytes: vob.len() as u64 }]));
+    for says in [true, false] {
+        let mut reader = PulledOut { disc: MemSectorReader::new(base_lba, vob.clone()), reads_left: 2, says };
+        let result = scan.copy_title(1, &mut reader, &mut Vec::new(), None, &|_: Event| {}, &CancelToken::new());
+        assert!(matches!(result, Err(Error::NoDisc)), "{result:?}");
+    }
+}
+
 #[test]
 fn bad_sectors_retry_recover_and_pad() {
     let mut vob = Vec::new();

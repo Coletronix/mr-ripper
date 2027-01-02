@@ -9,11 +9,12 @@ mod video;
 pub use scan::scan;
 
 use crate::events;
-use crate::job::{Job, Phase, Work};
+use crate::job::{Job, JobSpec, Phase, Work};
 use crate::queue::{Resources, SlotGuard, Slots};
 use crate::settings::Settings;
 use crate::tools::Tools;
 use mrr_core::{Album, Disc, Error, EventSink, Progress, Result, Source, SpeedEma, Toc};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -31,12 +32,27 @@ pub fn run(job: &Job, settings: &Settings, tools: &Tools, resources: &Resources)
     std::fs::create_dir_all(&job.spec.out_dir)
         .map_err(|e| Error::other(format!("{} cannot be written to: {e}", job.spec.out_dir.display())))?;
     let context = Context { job, settings, tools, resources };
-    match &job.spec.work {
+    let result = match &job.spec.work {
         Work::Video { titles, format } => video::run(&context, titles, *format),
         Work::Audio { tracks, album, format } => audio::run(&context, tracks, album, *format),
         Work::Game { format, name } => game::run(&context, *format, name),
         Work::Iso { name } => backup::run_iso(&context, name),
         Work::Backup => backup::run(&context),
+    };
+    result.map_err(|error| explain(error, &job.spec))
+}
+
+/// Says what happened, where the error itself only says what the system did.
+fn explain(error: Error, spec: &JobSpec) -> Error {
+    match error {
+        Error::NoDisc => Error::other(match &spec.source {
+            Source::Drive(_) => "The disc came out of the drive, or the drive stopped answering, before everything was read. Put the disc back in and rip it again.".to_owned(),
+            Source::Iso(path) | Source::Folder(path) => format!("{} could no longer be read. Is the drive or network share it is on still there?", path.display()),
+        }),
+        Error::Io(error) if matches!(error.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded) => {
+            Error::NoSpace(format!("There was no space left in {} before the rip was done", spec.out_dir.display()))
+        }
+        other => other,
     }
 }
 

@@ -371,7 +371,7 @@ pub(crate) fn remux_playlist(
                         Some("Stream remained encrypted during playback"),
                     )
                 } else {
-                    Error::Io(e)
+                    Error::from(e)
                 }
             })?;
             if n == 0 {

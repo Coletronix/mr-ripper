@@ -89,6 +89,10 @@ pub struct ScsiDrive<T: ScsiTransport> {
     c2_supported: Option<bool>,
     /// This drive has reported success for a sector it could not read.
     hides_errors: bool,
+    /// Something was read from the disc that is in now.
+    has_read: bool,
+    /// That disc came out. What is in the drive now may be another one, so nothing more is read through this handle.
+    disc_left: bool,
 }
 
 impl<T: ScsiTransport> ScsiDrive<T> {
@@ -101,6 +105,8 @@ impl<T: ScsiTransport> ScsiDrive<T> {
             sector_count: 0,
             c2_supported: None,
             hides_errors: false,
+            has_read: false,
+            disc_left: false,
         };
 
         if let Ok(inq) = drive.inquiry() {
@@ -166,6 +172,12 @@ impl<T: ScsiTransport> ScsiDrive<T> {
                         if s.is_recovered() {
                             debug!("SCSI 0x{:02X} recovered error: {s}", cdb[0]);
                             return Ok(ExecResult::Ok(resp.transferred));
+                        }
+                        let reads_data = matches!(cdb.first(), Some(0x28 | 0xA8 | 0xBE));
+                        if reads_data && self.has_read && (s.is_media_changed() || s.is_no_medium()) {
+                            debug!("SCSI 0x{:02X}: the disc came out: {s}", cdb[0]);
+                            self.disc_left = true;
+                            return Err(Error::NoDisc);
                         }
                         if s.is_unit_attention() && attempt < MAX_UA_RETRIES {
                             debug!("SCSI 0x{:02X} UNIT ATTENTION, retrying: {s}", cdb[0]);
@@ -505,6 +517,7 @@ impl<T: ScsiTransport> ScsiDrive<T> {
             self.hides_errors = true;
             return Ok(ExecResult::CheckCondition(Some(SenseData::unreadable(bad.into()))));
         }
+        self.has_read |= matches!(result, ExecResult::Ok(n) if n >= buf.len());
         Ok(result)
     }
 
@@ -633,6 +646,9 @@ impl<T: ScsiTransport> SectorReader for ScsiDrive<T> {
             return Ok(());
         }
 
+        if self.disc_left {
+            return Err(Error::NoDisc);
+        }
         let total_sectors = (buf.len() / SECTOR) as u64;
         if self.sector_count == 0 {
             let _ = self.refresh_capacity();
@@ -721,6 +737,9 @@ impl<T: ScsiTransport> CdDrive for ScsiDrive<T> {
     }
 
     fn read_audio(&mut self, lba: i32, count: u32, c2: bool) -> Result<CdAudio> {
+        if self.disc_left {
+            return Err(Error::NoDisc);
+        }
         let use_c2 = c2 && self.supports_c2();
         if count == 0 {
             return Ok(CdAudio {
@@ -792,6 +811,7 @@ impl<T: ScsiTransport> CdDrive for ScsiDrive<T> {
                 pcm.extend_from_slice(&scratch[..want_bytes]);
             }
 
+            self.has_read = true;
             remaining -= chunk;
             cur_lba = cur_lba.wrapping_add(chunk as i32);
         }

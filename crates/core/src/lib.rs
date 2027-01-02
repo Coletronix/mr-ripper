@@ -16,4 +16,4 @@ pub use error::{Error, Result};
 pub use event::{Event, EventSink, LogLevel, NullSink, Progress, SpeedEma};
 pub use fs::{DirEntry, DiscFs, Extent, FolderFs, ReadSeek};
 pub use media::*;
-pub use sector::{FileSectorReader, SECTOR, SectorReader};
+pub use sector::{FileSectorReader, Presence, SECTOR, SectorReader};
