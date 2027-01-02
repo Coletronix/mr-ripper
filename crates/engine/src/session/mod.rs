@@ -176,8 +176,15 @@ fn finish_file(from: &Path, to: &Path) -> Result<PathBuf> {
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let to = crate::naming::unique_path(to);
-    std::fs::rename(from, &to)?;
+    // A full disk or a lost share may only show now, and the file must not get its name then.
+    match std::fs::File::open(from)?.sync_all() {
+        Err(error) if !matches!(error.kind(), ErrorKind::Unsupported | ErrorKind::InvalidInput) => return Err(error.into()),
+        _ => {}
+    }
+    let to = crate::naming::place(from, to)?;
+    if let Some(parent) = to.parent() {
+        crate::game::sync_dir(parent);
+    }
     Ok(to)
 }
 

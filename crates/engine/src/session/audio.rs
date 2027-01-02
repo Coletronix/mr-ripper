@@ -204,7 +204,7 @@ pub fn run(context: &Context<'_>, picked: &[u8], album: &Album, format: AudioFor
     }
     let mut written = written.into_inner().unwrap_or_else(|e| e.into_inner());
     written.sort_by_key(|(number, _)| *number);
-    extras(context, album, &tracks, &written, &toc, &mrr_cdda::log::format(&report, &toc, Some(album), database.as_ref()));
+    extras(context, &work, album, &tracks, &written, &toc, &mrr_cdda::log::format(&report, &toc, Some(album), database.as_ref()));
 
     let bad: u32 = report.tracks.iter().map(|t| t.bad_sectors).sum();
     if bad > 0 {
@@ -220,16 +220,16 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// The cue sheet, log and cover beside the tracks. Their absence never fails a rip.
-fn extras(context: &Context<'_>, album: &Album, tracks: &[&AudioTrack], written: &[(u8, PathBuf)], toc: &Toc, log: &str) {
+fn extras(context: &Context<'_>, work: &WorkDir, album: &Album, tracks: &[&AudioTrack], written: &[(u8, PathBuf)], toc: &Toc, log: &str) {
     let job = context.job;
     let Some(folder) = written.first().and_then(|(_, path)| path.parent()) else { return };
     let together = written.iter().all(|(_, path)| path.parent() == Some(folder));
     let base = sanitize_component(if album.title.trim().is_empty() { "Audio CD" } else { album.title.trim() });
     let save = |name: String, data: &[u8]| {
-        let path = crate::naming::unique_path(&folder.join(name));
-        match std::fs::write(&path, data) {
-            Ok(()) => job.send(Event::FileWritten { path, bytes: data.len() as u64 }),
-            Err(error) => job.warn(&format!("{}: {error}", path.display())),
+        let part = work.file(&name);
+        match std::fs::write(&part, data).map_err(Error::from).and_then(|()| finish_file(&part, &folder.join(&name))) {
+            Ok(path) => job.send(Event::FileWritten { path, bytes: data.len() as u64 }),
+            Err(error) => job.warn(&format!("{name}: {error}")),
         }
     };
     if context.settings.write_cue && together {

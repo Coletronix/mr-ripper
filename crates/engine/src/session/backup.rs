@@ -1,11 +1,11 @@
 //! A playable copy of the whole disc, which can be ripped from later.
 use super::{Context, Meter, WorkDir, finish_file, open};
 use crate::job::Phase;
-use crate::naming::sanitize_component;
+use crate::naming::{place, sanitize_component};
 use mrr_core::{CancelToken, DiscKind, Error, Event, EventSink, Presence, Result, SECTOR, SectorReader, Source};
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 const CHUNK: u64 = 128;
@@ -242,7 +242,7 @@ pub fn run(context: &Context<'_>) -> Result<()> {
         crate::makemkv::backup(tool, context.source(), &copy, &sink, &job.cancel)?;
         let (path, bytes) = if copy.is_dir() {
             let bytes = folder_size(&copy);
-            (finish_folder(&copy, &job.spec.out_dir, &name)?, bytes)
+            (place(&copy, &job.spec.out_dir.join(&name))?, bytes)
         } else {
             if let Ok(file) = File::open(&copy) {
                 let _ = file.sync_all();
@@ -270,15 +270,6 @@ pub fn run(context: &Context<'_>) -> Result<()> {
     drop(source);
     context.release(slot);
     Ok(())
-}
-
-/// Moves a finished folder to its final name without replacing anything. Not `finish_file`: a folder has no extension,
-/// even when its name has a dot in it.
-fn finish_folder(from: &Path, parent: &Path, name: &str) -> Result<PathBuf> {
-    let free = |n: u32| parent.join(if n == 1 { name.to_owned() } else { format!("{name} ({n})") });
-    let to = (1..).map(free).find(|path| !path.exists()).unwrap_or_else(|| parent.join(name));
-    std::fs::rename(from, &to)?;
-    Ok(to)
 }
 
 fn folder_size(path: &Path) -> u64 {

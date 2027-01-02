@@ -2,7 +2,6 @@
 use super::{Folder, Context, Meter, WorkDir, finish_file, open, scan::MAKEMKV_MIN_SECONDS};
 use crate::ffmpeg::{self, AudioTranscode, Chapter, EncoderBackend, HdrMetadata, MuxJob, StreamSpec, VideoCodec, VideoPreset, VobSubInput};
 use crate::job::{Job, Phase, TitlePick};
-use crate::naming::unique_path;
 use crate::probe::{self, Found};
 use crate::settings::{Settings, VideoFormat};
 use crate::tools::Tool;
@@ -107,6 +106,17 @@ impl EventSink for Behind<'_> {
     }
 }
 
+/// Keeps quiet about a file that does not have its final name yet.
+struct Unnamed<'a>(&'a dyn EventSink);
+
+impl EventSink for Unnamed<'_> {
+    fn send(&self, event: Event) {
+        if !matches!(event, Event::FileWritten { .. }) {
+            self.0.send(event);
+        }
+    }
+}
+
 pub fn run(context: &Context<'_>, picks: &[TitlePick], format: VideoFormat) -> Result<()> {
     let job = context.job;
     let disc = &job.spec.disc;
@@ -135,12 +145,12 @@ pub fn run(context: &Context<'_>, picks: &[TitlePick], format: VideoFormat) -> R
 
     let failures = std::thread::scope(|scope| -> Result<Vec<String>> {
         let (sender, receiver) = mpsc::channel::<Raw<'_>>();
-        let reading = &reading;
+        let (reading, work) = (&reading, &work);
         let writer = scope.spawn(move || -> Result<Vec<String>> {
             let sink = Behind { job, reading };
             let mut failures = Vec::new();
             for raw in receiver {
-                let result = write(context, ffmpeg, ffprobe, &raw, format, &sink);
+                let result = write(context, work, ffmpeg, ffprobe, &raw, format, &sink);
                 std::fs::remove_file(&raw.file).ok();
                 match result {
                     Ok(()) => {}
@@ -154,7 +164,7 @@ pub fn run(context: &Context<'_>, picks: &[TitlePick], format: VideoFormat) -> R
             }
             Ok(failures)
         });
-        let read = read_all(context, &work, &titles, read_weight, &sender);
+        let read = read_all(context, work, &titles, read_weight, &sender);
         drop(sender);
         if read.is_err() {
             // What was read stays worth finishing, unless the user stopped the job.
@@ -402,7 +412,7 @@ fn track_name(stream: &Stream, found: Option<&Found>) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-fn write(context: &Context<'_>, ffmpeg: &Tool, ffprobe: &Tool, raw: &Raw<'_>, format: VideoFormat, sink: &dyn EventSink) -> Result<()> {
+fn write(context: &Context<'_>, work: &WorkDir, ffmpeg: &Tool, ffprobe: &Tool, raw: &Raw<'_>, format: VideoFormat, sink: &dyn EventSink) -> Result<()> {
     let job = context.job;
     let cancel = &job.cancel;
     cancel.check()?;
@@ -410,7 +420,13 @@ fn write(context: &Context<'_>, ffmpeg: &Tool, ffprobe: &Tool, raw: &Raw<'_>, fo
     name.push(".");
     name.push(format.extension());
     let target = PathBuf::from(name);
-    let _folder = Folder::of(&target)?;
+    let finish = |made: &Path| -> Result<()> {
+        let _folder = Folder::of(&target)?;
+        let path = finish_file(made, &target)?;
+        let bytes = std::fs::metadata(&path)?.len();
+        sink.send(Event::FileWritten { path, bytes });
+        Ok(())
+    };
     let found = probe::streams(ffprobe, &raw.file, cancel)?;
 
     let pairs: Vec<(&Stream, u32)> = match &raw.matroska {
@@ -418,10 +434,7 @@ fn write(context: &Context<'_>, ffmpeg: &Tool, ffprobe: &Tool, raw: &Raw<'_>, fo
             let pairs = align(expected, &found);
             let picked: Vec<_> = pairs.iter().copied().filter(|(s, _)| raw.pick.streams.contains(&s.index)).collect();
             if format == VideoFormat::LosslessMkv && picked.len() == found.len() {
-                let path = finish_file(&raw.file, &target)?;
-                let bytes = std::fs::metadata(&path)?.len();
-                sink.send(Event::FileWritten { path, bytes });
-                return Ok(());
+                return finish(&raw.file);
             }
             picked
         }
@@ -451,6 +464,8 @@ fn write(context: &Context<'_>, ffmpeg: &Tool, ffprobe: &Tool, raw: &Raw<'_>, fo
     let first_audio = pairs.iter().find(|(s, _)| s.kind == StreamKind::Audio).map(|(s, _)| s.index);
     let video = found.iter().find(|f| f.kind == StreamKind::Video);
     let hdr = video.is_some_and(|v| v.transfer == "smpte2084" || v.transfer == "arib-std-b67");
+    // Made among the unfinished work: two discs of one name can be written at the same time.
+    let output = work.file(format!("title-{}.{}", raw.title.id, format.extension()));
     let mux = MuxJob {
         input: raw.file.clone(),
         vobsubs: raw.subtitles.clone(),
@@ -476,7 +491,7 @@ fn write(context: &Context<'_>, ffmpeg: &Tool, ffprobe: &Tool, raw: &Raw<'_>, fo
                 title: track_name(s, found.iter().find(|f| f.index == *index)),
             })
             .collect(),
-        output: unique_path(&target),
+        output: output.clone(),
         title: match &job.spec.film {
             Some(film) if raw.title.main => Some(film.title.clone()),
             _ => Path::new(&raw.pick.file_stem).file_name().map(|n| n.to_string_lossy().into_owned()),
@@ -488,14 +503,16 @@ fn write(context: &Context<'_>, ffmpeg: &Tool, ffprobe: &Tool, raw: &Raw<'_>, fo
     };
     if format == VideoFormat::LosslessMkv {
         sink.send(Event::Step { name: format!("Writing {}", call(job, raw.title)) });
-        return ffmpeg::remux(ffmpeg, &mux, sink, cancel);
+        ffmpeg::remux(ffmpeg, &mux, &Unnamed(sink), cancel)?;
+        return finish(&output);
     }
     let preset = preset(format, context.settings, context.job.spec.disc.kind, video.is_some_and(|v| v.ten_bit));
     sink.send(Event::Step { name: "Waiting for the encoder".into() });
     let _encoder = context.resources.encoders.acquire(cancel)?;
     sink.send(Event::Step { name: format!("Encoding {}", call(job, raw.title)) });
     sink.send(Event::Progress(Progress::default()));
-    ffmpeg::encode(ffmpeg, &mux, &preset, sink, cancel)
+    ffmpeg::encode(ffmpeg, &mux, &preset, &Unnamed(sink), cancel)?;
+    finish(&output)
 }
 
 fn preset(format: VideoFormat, settings: &Settings, kind: DiscKind, ten_bit: bool) -> VideoPreset {
