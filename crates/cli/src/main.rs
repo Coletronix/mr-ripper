@@ -413,7 +413,10 @@ fn repair_icons(args: &Args, settings: &Settings) -> Result<(), String> {
 
 fn run() -> Result<(), String> {
     let args = args()?;
-    let mut settings = Settings::load();
+    let (mut settings, trouble) = Settings::load();
+    if let Some(trouble) = trouble {
+        eprintln!("warning: {trouble}");
+    }
     if args.offline {
         settings.online_metadata = false;
         settings.film_lookup = false;

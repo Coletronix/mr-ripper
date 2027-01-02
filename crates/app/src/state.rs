@@ -214,7 +214,7 @@ impl State {
             }
         }));
         let queue = Arc::new(queue);
-        let settings = if demo { Settings::default() } else { Settings::load() };
+        let (settings, trouble) = if demo { Default::default() } else { Settings::load() };
         let mut state = Self {
             saved_settings: settings.clone(),
             settings,
@@ -243,6 +243,13 @@ impl State {
             watcher: None,
             demo,
         };
+        if let Some(trouble) = trouble {
+            let text = match Settings::keep_damaged() {
+                Ok(path) => format!("{trouble}. The old file was kept as {}", path.display()),
+                Err(error) => format!("{trouble}. It could not be kept: {error}"),
+            };
+            state.toasts.push(Toast { level: LogLevel::Warning, text, until: 30.0 });
+        }
         state.load_plugins();
         if !demo {
             state.detect_tools();
@@ -544,12 +551,15 @@ impl State {
             self.toast(LogLevel::Error, format!("{name}: {reason}"));
         }
         if self.settings != self.saved_settings && !self.demo && !self.ctx.input(|i| i.pointer.any_down()) {
-            if self.settings.plugins != self.saved_settings.plugins {
-                self.dispatcher.configure(self.plugins.clone(), self.settings.plugins.clone());
+            let plugins = self.saved_settings.plugins.clone();
+            match self.settings.save(&self.saved_settings) {
+                // With what another window changed in the meantime.
+                Ok(all) => self.settings = all,
+                Err(error) => self.toast(LogLevel::Error, format!("Settings were not saved: {error}")),
             }
             self.saved_settings = self.settings.clone();
-            if let Err(error) = self.settings.save() {
-                self.toast(LogLevel::Error, format!("Settings were not saved: {error}"));
+            if self.settings.plugins != plugins {
+                self.dispatcher.configure(self.plugins.clone(), self.settings.plugins.clone());
             }
         }
     }
