@@ -403,7 +403,7 @@ mod tests {
 
     #[test]
     fn a_flood_of_words_is_cut_and_a_crash_is_told() {
-        let reason = sh("head -c 60000000 /dev/zero | tr '\\0' x >&2; echo >&2; echo the end >&2; sleep 0.2; kill -SEGV $$", 30).unwrap_err().reason;
+        let reason = sh("head -c 60000000 /dev/zero | tr '\\0' x >&2; echo >&2; echo the end >&2; sleep 0.2; kill -KILL $$", 30).unwrap_err().reason;
         assert!(reason.contains("signal") && reason.len() < 5000, "{reason}");
         assert!(reason.contains("the end"), "{reason}");
     }
