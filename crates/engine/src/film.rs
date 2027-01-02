@@ -390,7 +390,7 @@ mod tests {
         let (_, film) = db.identify("World: Part 2", "2018", Duration::from_secs(128 * 60)).unwrap();
         let film = film.unwrap();
         assert_eq!((film.tmdb, film.logo.as_deref(), film.backdrop.as_deref()), (77, Some("/l.png"), Some("/b.jpg")));
-        assert_eq!(db.picture("/p.jpg").unwrap(), b"poster");
+        assert_eq!(db.picture("/p.jpg").unwrap(), tmdb::tests::POSTER.as_bytes());
 
         // TMDB has one length only; Wikidata knows the longer cut, and the description still comes from TMDB.
         let (tmdb, _) = tmdb::tests::server();

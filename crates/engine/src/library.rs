@@ -212,7 +212,7 @@ pub fn describe_named(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::film::tmdb::tests::server;
+    use crate::film::tmdb::tests::{BACKDROP, server};
 
     #[test]
     fn writes_what_is_missing_only() {
@@ -227,7 +227,7 @@ mod tests {
         assert_eq!(names, ["movie.nfo", "backdrop.jpg", "landscape.jpg"]);
         assert_eq!(trouble.len(), 1, "the logo is not on the server: {trouble:?}");
         assert_eq!(std::fs::read(dir.join("folder.jpg")).unwrap(), b"my own");
-        assert_eq!(std::fs::read(dir.join("landscape.jpg")).unwrap(), b"backdrop");
+        assert_eq!(std::fs::read(dir.join("landscape.jpg")).unwrap(), BACKDROP.as_bytes());
         let text = std::fs::read_to_string(dir.join("movie.nfo")).unwrap();
         for part in [
             "<plot>Dinosaurs &amp; &lt;people&gt;.</plot>",
