@@ -103,9 +103,11 @@ fn message(ui: &mut Ui, presence: f32, spinning: bool, title: &str, text: &str, 
     }
     let top = center.y + size * 0.5 + 26.0;
     ui.painter().text(pos2(center.x, top), Align2::CENTER_TOP, title, theme::semibold(20.0), t().text);
-    let galley = ui.painter().layout(text.to_owned(), theme::body(13.5), t().dim, 460.0);
+    let mut words = egui::text::LayoutJob::simple(text.to_owned(), theme::body(13.5), t().dim, 460.0);
+    words.halign = Align::Center;
+    let galley = ui.painter().layout_job(words);
     let height = galley.size().y;
-    ui.painter().galley(pos2(center.x - galley.size().x * 0.5, top + 32.0), galley, t().dim);
+    ui.painter().galley(pos2(center.x, top + 32.0), galley, t().dim);
     // Buttons are centred by the width they took in the last frame.
     let id = ui.scope_id().with(("actions", title));
     let width = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(300.0);

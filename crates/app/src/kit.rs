@@ -337,7 +337,7 @@ pub fn bar(ui: &mut Ui, fraction: f32, color: Color32, height: f32) {
 pub fn choice<T: PartialEq + Copy>(ui: &mut Ui, id: &str, value: &mut T, options: &[(T, &str, &str)]) -> bool {
     let before = *value;
     let current = options.iter().find(|(option, ..)| option == value).map_or("", |(_, label, _)| label);
-    egui::ComboBox::from_id_salt(id).width(ui.available_width()).height(420.0).selected_text(current).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(id).width(ui.available_width()).height(420.0).truncate().selected_text(current).show_ui(ui, |ui| {
         for (option, label, note) in options {
             let mut job = egui::text::LayoutJob::default();
             job.append(label, 0.0, egui::TextFormat::simple(theme::body(13.0), t().text));

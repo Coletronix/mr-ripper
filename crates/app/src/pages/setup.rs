@@ -136,7 +136,8 @@ pub fn install(app: &mut App, ui: &mut Ui, way: &Way, verb: &str) {
         Way::Page { url, steps, .. } => {
             ui.add(egui::Label::new(egui::RichText::new(*steps).size(12.5)).wrap());
             ui.horizontal(|ui| {
-                if primary_button(ui, icons::BROWSE, "Open the download page", vec2(222.0, 36.0), true).on_hover_text(*url).clicked() {
+                let label = if part == Part::DriveAccess { "Show how" } else { "Open the download page" };
+                if primary_button(ui, icons::BROWSE, label, vec2(222.0, 36.0), true).on_hover_text(*url).clicked() {
                     app.state.install_by_hand(part, url);
                 }
                 if app.state.setup.waiting.as_ref().is_some_and(|(p, _)| *p == part) {

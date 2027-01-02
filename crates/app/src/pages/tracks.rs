@@ -31,9 +31,12 @@ pub fn fields(app: &mut App, ui: &mut Ui) {
     let album = &mut selection.album;
     ui.add(TextEdit::singleline(&mut album.title).font(theme::semibold(19.0)).hint_text("Album").desired_width(ui.available_width().min(560.0) - 16.0));
     ui.horizontal(|ui| {
-        ui.add(TextEdit::singleline(&mut album.artist).hint_text("Artist").desired_width(230.0));
-        ui.add(TextEdit::singleline(&mut album.date).hint_text("Year").desired_width(104.0));
-        ui.add(TextEdit::singleline(&mut album.genre).hint_text("Genre").desired_width(130.0));
+        // In a small window all three give way, so that the last one is not cut off.
+        let room = ui.available_width() - 2.0 * ui.spacing().item_spacing.x;
+        let (date, genre) = if room < 464.0 { (102.0, 106.0) } else { (104.0, 130.0) };
+        ui.add(TextEdit::singleline(&mut album.artist).hint_text("Artist").desired_width((room - date - genre).clamp(90.0, 230.0)));
+        ui.add(TextEdit::singleline(&mut album.date).hint_text("Year").desired_width(date));
+        ui.add(TextEdit::singleline(&mut album.genre).hint_text("Genre").desired_width(genre));
     });
     if scan.albums.len() > 1 {
         let labels: Vec<String> = scan

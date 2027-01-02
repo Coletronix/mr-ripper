@@ -120,9 +120,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
 fn detail(ui: &mut Ui, label: &str, value: &str) {
     ui.horizontal(|ui| {
-        ui.allocate_ui(egui::vec2(120.0, 18.0), |ui| {
+        ui.allocate_ui(egui::vec2(100.0, 18.0), |ui| {
+            ui.set_min_width(100.0);
             ui.label(egui::RichText::new(label).size(12.5).color(t().dim));
         });
-        ui.label(egui::RichText::new(value).size(12.5));
+        // The whole of it shows when it is pointed at.
+        ui.add(egui::Label::new(egui::RichText::new(value).size(12.5)).truncate());
     });
 }

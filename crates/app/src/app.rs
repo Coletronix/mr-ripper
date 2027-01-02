@@ -82,6 +82,9 @@ impl App {
             if let Some(view) = film {
                 demo::film(&mut state, view == "film");
             }
+            if let Some(view) = args.view.as_deref().filter(|v| v.starts_with("long")) {
+                demo::long(&mut state, view == "long-game");
+            }
             if let Some(view) = trouble {
                 demo::trouble(&mut state, view);
             }
@@ -110,8 +113,8 @@ impl App {
             looks.accent = args.accent;
         }
         let place = match (args.view.as_deref(), &args.prefs) {
-            (Some("rips"), _) => Place::Rips,
-            (Some("backups"), _) => Place::Backups,
+            (Some("rips" | "long-rips"), _) => Place::Rips,
+            (Some("backups" | "long-backups"), _) => Place::Backups,
             (Some(view), _) if view.starts_with("plugin") => Place::Plugins,
             (_, Some(_)) => Place::Settings,
             _ => Place::Disc,

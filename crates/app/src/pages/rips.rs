@@ -54,17 +54,6 @@ fn entry(app: &mut App, ui: &mut Ui, job: &Job) {
             };
             let (rect, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, theme::icon_fill(26.0), color);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.add(Label::new(egui::RichText::new(job.spec.title()).font(theme::semibold(14.5))).truncate());
-                let size: u64 = files.iter().map(|f| f.1).sum();
-                let note = match &phase {
-                    Phase::Done if size > 0 => format!("{}  ·  {} in {}", job.spec.summary(), bytes(size), clock(elapsed)),
-                    Phase::Cancelled => format!("{}  ·  stopped", job.spec.summary()),
-                    _ => job.spec.summary(),
-                };
-                ui.label(egui::RichText::new(note).size(12.0).color(tokens.dim));
-            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if kit::icon_button_colored(ui, caret(open), if open { "Hide details" } else { "Files and log" }, tokens.dim).clicked() {
                     if open { app.open_jobs.remove(&job.id) } else { app.open_jobs.insert(job.id) };
@@ -88,6 +77,18 @@ fn entry(app: &mut App, ui: &mut Ui, job: &Job) {
                         }
                     }
                 }
+                // Last, so that a long title gets what the buttons leave.
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.add(Label::new(egui::RichText::new(job.spec.title()).font(theme::semibold(14.5))).truncate());
+                    let size: u64 = files.iter().map(|f| f.1).sum();
+                    let note = match &phase {
+                        Phase::Done if size > 0 => format!("{}  ·  {} in {}", job.spec.summary(), bytes(size), clock(elapsed)),
+                        Phase::Cancelled => format!("{}  ·  stopped", job.spec.summary()),
+                        _ => job.spec.summary(),
+                    };
+                    ui.add(Label::new(egui::RichText::new(note).size(12.0).color(tokens.dim)).truncate());
+                });
             });
         });
         if let Phase::Failed(reason) = &phase {
