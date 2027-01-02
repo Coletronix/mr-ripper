@@ -307,6 +307,21 @@ fn web(method: &str, url: &str, headers: &[(String, String)], body: Option<&(&'s
     Err(Trouble { reason, passing: status.is_server_error() || status.as_u16() == 429 })
 }
 
+/// The last of a file's first `length` bytes. The place at which the program writes next must not move, which it would
+/// with a seek; Windows has no other way.
+fn tail(file: &std::fs::File, length: u64) -> Vec<u8> {
+    let mut last = vec![0; 4096];
+    #[cfg(unix)]
+    let read = std::os::unix::fs::FileExt::read_at(file, &mut last, length.saturating_sub(4096)).unwrap_or(0);
+    #[cfg(not(unix))]
+    let read = {
+        let _ = (file, length);
+        0
+    };
+    last.truncate(read);
+    last
+}
+
 fn run(program: &std::path::Path, args: &[String], env: &[(String, String)], input: &str, longest: Duration) -> Result<(), Trouble> {
     let failed = |reason: String| Trouble { reason, passing: false };
     let mut all: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
@@ -331,6 +346,8 @@ fn run(program: &std::path::Path, args: &[String], env: &[(String, String)], inp
         failed(format!("{} did not start: {error}{hint}", program.display()))
     })?;
     let began = Instant::now();
+    // The end of what was thrown away: it may have been the last it had to say.
+    let mut before = Vec::new();
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -349,16 +366,19 @@ fn run(program: &std::path::Path, args: &[String], env: &[(String, String)], inp
             Err(error) => return Err(failed(error.to_string())),
         }
         // Only its last words matter; one that never stops talking must not fill the disk.
-        if said.metadata().is_ok_and(|about| about.len() > MOST_SAID) {
+        if let Some(length) = said.metadata().ok().map(|about| about.len()).filter(|length| *length > MOST_SAID) {
+            before = tail(&said, length);
             said.set_len(0).ok();
         }
     };
     if status.success() {
         return Ok(());
     }
-    let mut last = Vec::new();
+    let mut last = before;
     let end = said.metadata().map_or(0, |about| about.len());
     said.seek(SeekFrom::Start(end.saturating_sub(4096))).and_then(|_| said.read_to_end(&mut last)).ok();
+    // Where something was thrown away, the file is empty up to what came after.
+    last.retain(|byte| *byte != 0);
     let last = String::from_utf8_lossy(&last).trim_matches(['\0', ' ', '\r', '\n', '\t']).lines().last().unwrap_or_default().to_owned();
     Err(failed(format!("The program ended with an error ({status}). {last}").trim().to_owned()))
 }
@@ -383,7 +403,7 @@ mod tests {
 
     #[test]
     fn a_flood_of_words_is_cut_and_a_crash_is_told() {
-        let reason = sh("head -c 60000000 /dev/zero | tr '\\0' x >&2; sleep 0.2; echo the end >&2; kill -SEGV $$", 30).unwrap_err().reason;
+        let reason = sh("head -c 60000000 /dev/zero | tr '\\0' x >&2; echo >&2; echo the end >&2; sleep 0.2; kill -SEGV $$", 30).unwrap_err().reason;
         assert!(reason.contains("signal") && reason.len() < 5000, "{reason}");
         assert!(reason.contains("the end"), "{reason}");
     }
