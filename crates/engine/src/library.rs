@@ -1,6 +1,7 @@
 //! What a media server keeps beside a film: a description and pictures, under the names Jellyfin,
-//! Kodi, and Emby use. Works automatically without any login or API key via Wikidata/Wikipedia/IMDb,
-//! and also downloads backdrops and logos when an optional TMDB key is configured.
+//! Kodi, and Emby use. Works automatically without any login or API key via TMDB (with Wikidata,
+//! Wikipedia, and IMDb fallback), saving `movie.nfo`, `folder.jpg`, `backdrop.jpg`, `landscape.jpg`,
+//! and `logo.png`.
 use crate::film::{Database, Film};
 use mrr_core::{CancelToken, Result};
 use std::fmt::Write;
@@ -27,9 +28,35 @@ fn write_tag(out: &mut String, name: &str, value: &str) {
     }
 }
 
-/// The contents of `movie.nfo`. When descriptive metadata has been fetched (either through the
-/// free zero-login Wikidata/Wikipedia/IMDb lookup or TMDB), writes full Jellyfin/Kodi/Emby tags;
-/// otherwise writes only the provider IDs so media servers can still match the film accurately.
+fn date_added_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format_utc_timestamp(secs)
+}
+
+fn format_utc_timestamp(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let (hour, min, sec) = (rem / 3_600, (rem % 3_600) / 60, rem % 60);
+    // Howard Hinnant's civil-from-days conversion (days since 1970-01-01).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{min:02}:{sec:02}")
+}
+
+/// The contents of `movie.nfo`. When descriptive metadata has been fetched (via TMDB or the
+/// Wikidata/Wikipedia/IMDb fallback), writes full Jellyfin/Kodi/Emby tags; otherwise writes only
+/// the provider IDs so media servers can still match the film accurately.
 pub fn nfo(film: &Film) -> String {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n<movie>\n");
     if !film.has_details() {
@@ -43,8 +70,10 @@ pub fn nfo(film: &Film) -> String {
     }
     write_tag(&mut out, "plot", &film.plot);
     write_tag(&mut out, "lockdata", "false");
+    write_tag(&mut out, "dateadded", &date_added_now());
     write_tag(&mut out, "title", &film.title);
-    write_tag(&mut out, "originaltitle", &film.original_title);
+    let original_title = if film.original_title.trim().is_empty() { film.title.as_str() } else { film.original_title.as_str() };
+    write_tag(&mut out, "originaltitle", original_title);
     for id in &film.trailers {
         write_tag(&mut out, "trailer", &format!("plugin://plugin.video.youtube/play/?video_id={id}"));
     }
@@ -83,7 +112,11 @@ pub fn nfo(film: &Film) -> String {
             let _ = writeln!(out, "  <actor>\n    <name>{}</name>\n  </actor>", escape(actor.trim()));
         }
     }
-    write_tag(&mut out, "id", &film.imdb);
+    if !film.imdb.trim().is_empty() {
+        write_tag(&mut out, "id", &film.imdb);
+    } else if film.tmdb > 0 {
+        write_tag(&mut out, "id", &film.tmdb.to_string());
+    }
     if !film.collection.is_empty() {
         let _ = writeln!(out, "  <set>\n    <name>{}</name>\n  </set>", escape(&film.collection));
     }
@@ -188,7 +221,19 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("folder.jpg")).unwrap(), b"my own");
         assert_eq!(std::fs::read(dir.join("landscape.jpg")).unwrap(), b"backdrop");
         let text = std::fs::read_to_string(dir.join("movie.nfo")).unwrap();
-        for part in ["<plot>Dinosaurs &amp; &lt;people&gt;.</plot>", "<tmdbid>77</tmdbid>", "<mpaa>PG-13</mpaa>", "<rating>6.5</rating>", "<name>World Collection</name>", "<year>2018</year>", "<tag>island</tag>", "video_id=abc<"] {
+        for part in [
+            "<plot>Dinosaurs &amp; &lt;people&gt;.</plot>",
+            "<dateadded>",
+            "<tmdbid>77</tmdbid>",
+            "<mpaa>PG-13</mpaa>",
+            "<rating>6.5</rating>",
+            "<name>World Collection</name>",
+            "<year>2018</year>",
+            "<tag>island</tag>",
+            "<director>Jane Director</director>",
+            "<name>Lead Actor</name>",
+            "video_id=abc<",
+        ] {
             assert!(text.contains(part), "{part} is not in {text}");
         }
         let (again, _) = describe(&Database::Wikidata(Default::default()), &film, &dir, &CancelToken::new()).unwrap();
@@ -203,5 +248,15 @@ mod tests {
         let text = nfo(&film);
         assert!(text.contains("<tmdbid>77</tmdbid>") && text.contains("<imdbid>tt0000077</imdbid>") && text.ends_with("</movie>\n"), "{text}");
         assert!(!text.contains("World") && !text.contains("2018"), "Jellyfin would keep these: {text}");
+    }
+
+    #[test]
+    fn dateadded_format_and_id_fallback() {
+        assert_eq!(format_utc_timestamp(0), "1970-01-01 00:00:00");
+        assert_eq!(format_utc_timestamp(1_709_210_096), "2024-02-29 12:34:56");
+        let film = Film { tmdb: 99, title: "No Imdb".into(), plot: "Some plot.".into(), ..Default::default() };
+        let text = nfo(&film);
+        assert!(text.contains("<originaltitle>No Imdb</originaltitle>"), "{text}");
+        assert!(text.contains("<id>99</id>"), "{text}");
     }
 }

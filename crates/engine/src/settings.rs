@@ -1,5 +1,5 @@
 //! Everything the user can choose, saved as JSON.
-use crate::film::{Database, tmdb::Tmdb};
+use crate::film::{Database, tmdb::Tmdb, wikidata::Wikidata};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -164,7 +164,7 @@ pub struct Settings {
     pub music_template: String,
     /// Find out which film a disc holds when films are named for Jellyfin.
     pub film_lookup: bool,
-    /// The user's key for The Movie Database, for descriptions and pictures. Films are found without it too.
+    /// Optional personal key for The Movie Database (overrides the built-in TMDB key when set).
     pub tmdb_key: String,
     /// Titles shorter than this many seconds are hidden and never picked.
     pub min_title_seconds: u32,
@@ -246,12 +246,16 @@ pub fn config_dir() -> PathBuf {
 }
 
 impl Settings {
-    /// Where films are looked up, when they are named for Jellyfin and the lookup is on: free Wikidata + Wikipedia +
-    /// IMDb public artwork by default (no login or API key needed), or TMDB when the user adds an optional TMDB key.
-    /// Other layouts send nothing online and get no `movie.nfo` or poster.
+    /// Where films are looked up, when they are named for Jellyfin and the lookup is on: TMDB by default
+    /// (using the built-in key so full metadata, posters, backdrops and logos work out of the box, with
+    /// Wikidata/Wikipedia/IMDb fallback), or the user's own TMDB key when configured.
+    /// Other layouts send nothing online and get no `movie.nfo` or artwork.
     pub fn film_database(&self) -> Option<Database> {
         let wanted = self.film_lookup && self.names() == Some(Names::Jellyfin);
-        wanted.then(|| Tmdb::new(&self.tmdb_key).map_or_else(|| Database::Wikidata(Default::default()), Database::Tmdb))
+        wanted.then(|| match Tmdb::new(&self.tmdb_key) {
+            Some(tmdb) => Database::Tmdb(tmdb),
+            None => Database::Auto { tmdb: Tmdb::default(), fallback: Wikidata::default() },
+        })
     }
 
     /// `None` when the user wrote a template of their own.
@@ -280,5 +284,28 @@ impl Settings {
         std::fs::set_permissions(&temporary, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
         std::fs::write(&temporary, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
         std::fs::rename(temporary, dir.join("settings.json"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn film_database_uses_tmdb_by_default_for_jellyfin() {
+        let mut settings = Settings::default();
+        assert!(settings.film_database().is_none(), "Plain naming stays offline");
+
+        settings.movie_template = Names::Jellyfin.film().into();
+        let db = settings.film_database().expect("Jellyfin enables lookup with built-in TMDB key");
+        assert!(matches!(db, Database::Auto { .. }));
+        assert!(db.tmdb().is_some());
+
+        settings.tmdb_key = "custom-key".into();
+        let db = settings.film_database().expect("custom key uses TMDB directly");
+        assert!(matches!(db, Database::Tmdb(_)));
+
+        settings.film_lookup = false;
+        assert!(settings.film_database().is_none(), "turning film_lookup off disables lookup");
     }
 }

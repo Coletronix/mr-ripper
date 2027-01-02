@@ -15,5 +15,5 @@ come from `aproxy.h` and `apdefs.h` of makemkv-oss, which GuinpinSoft placed int
 
 Films are recognised with facts from Wikidata, which are in the public domain (CC0).
 
-Film descriptions and pictures come from The Movie Database (TMDB), if the user brings a key.
+Film descriptions, metadata and pictures come from The Movie Database (TMDB), with Wikidata, Wikipedia and IMDb as fallback.
 This product uses the TMDB API but is not endorsed or certified by TMDB.
