@@ -6,6 +6,7 @@ use crate::film::{Database, Film};
 use mrr_core::{CancelToken, Result};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -124,20 +125,25 @@ pub fn nfo(film: &Film) -> String {
     out
 }
 
-/// Writes a file that is not there yet, and never half of it.
-fn put(path: &Path, data: &[u8]) -> Result<()> {
-    let part = path.with_extension("part");
+/// Writes a file that is not there yet, and never half of it. False if it has come to be there in the meantime.
+fn put(path: &Path, data: &[u8]) -> Result<bool> {
+    static NUMBER: AtomicU32 = AtomicU32::new(0);
+    // Another rip of the same film may be writing the same one.
+    let part = path.with_file_name(format!(".mr-ripper-{}-{}.part", std::process::id(), NUMBER.fetch_add(1, Ordering::Relaxed)));
     let written = std::fs::File::create(&part)
         .and_then(|mut file| {
             use std::io::Write as _;
             file.write_all(data)?;
             file.sync_all()
         })
-        .and_then(|()| std::fs::rename(&part, path));
+        .and_then(|()| crate::naming::rename_new(&part, path));
     if written.is_err() {
         std::fs::remove_file(&part).ok();
     }
-    Ok(written?)
+    match written {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        other => Ok(other.map(|()| true)?),
+    }
 }
 
 /// Puts `movie.nfo` and artwork (poster `folder.jpg`, plus `backdrop.jpg`/`landscape.jpg`/`logo.png`
@@ -162,8 +168,9 @@ pub fn describe_named(
         Some(stem) => format!("{stem}.nfo"),
         None => "movie.nfo".to_owned(),
     };
-    if let Some(path) = missing(&nfo_name) {
-        put(&path, nfo(film).as_bytes())?;
+    if let Some(path) = missing(&nfo_name)
+        && put(&path, nfo(film).as_bytes())?
+    {
         written.push(path);
     }
     let poster_names: Vec<String> = match flat_stem {
@@ -190,8 +197,9 @@ pub fn describe_named(
         match database.picture(source) {
             Ok(data) => {
                 for path in targets {
-                    put(&path, &data)?;
-                    written.push(path);
+                    if put(&path, &data)? {
+                        written.push(path);
+                    }
                 }
             }
             Err(error) => trouble.push(format!("{}: {error}", names[0])),
@@ -204,7 +212,7 @@ pub fn describe_named(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::film::tmdb::tests::server;
+    use crate::film::tmdb::tests::{BACKDROP, server};
 
     #[test]
     fn writes_what_is_missing_only() {
@@ -219,7 +227,7 @@ mod tests {
         assert_eq!(names, ["movie.nfo", "backdrop.jpg", "landscape.jpg"]);
         assert_eq!(trouble.len(), 1, "the logo is not on the server: {trouble:?}");
         assert_eq!(std::fs::read(dir.join("folder.jpg")).unwrap(), b"my own");
-        assert_eq!(std::fs::read(dir.join("landscape.jpg")).unwrap(), b"backdrop");
+        assert_eq!(std::fs::read(dir.join("landscape.jpg")).unwrap(), BACKDROP.as_bytes());
         let text = std::fs::read_to_string(dir.join("movie.nfo")).unwrap();
         for part in [
             "<plot>Dinosaurs &amp; &lt;people&gt;.</plot>",

@@ -2,7 +2,6 @@
 use super::{Folder, Context, Meter, WorkDir, finish_file, open, scan::MAKEMKV_MIN_SECONDS};
 use crate::ffmpeg::{self, AudioTranscode, Chapter, EncoderBackend, HdrMetadata, MuxJob, StreamSpec, VideoCodec, VideoPreset, VobSubInput};
 use crate::job::{Job, Phase, TitlePick};
-use crate::naming::unique_path;
 use crate::probe::{self, Found};
 use crate::settings::{Settings, VideoFormat};
 use crate::tools::Tool;
@@ -13,7 +12,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 
 /// A title that has been read from the disc and waits to be written out.
@@ -107,6 +106,17 @@ impl EventSink for Behind<'_> {
     }
 }
 
+/// Keeps quiet about a file that does not have its final name yet.
+struct Unnamed<'a>(&'a dyn EventSink);
+
+impl EventSink for Unnamed<'_> {
+    fn send(&self, event: Event) {
+        if !matches!(event, Event::FileWritten { .. }) {
+            self.0.send(event);
+        }
+    }
+}
+
 pub fn run(context: &Context<'_>, picks: &[TitlePick], format: VideoFormat) -> Result<()> {
     let job = context.job;
     let disc = &job.spec.disc;
@@ -128,19 +138,21 @@ pub fn run(context: &Context<'_>, picks: &[TitlePick], format: VideoFormat) -> R
     let reader = context.reader();
     let slot = reader.acquire(&job.cancel)?;
     job.set_phase(Phase::Reading);
+    context.same_disc()?;
     context.need_space(bytes + largest)?;
     let work = WorkDir::new(&job.spec.out_dir, job.id)?;
     let reading = AtomicBool::new(true);
+    let lost = AtomicU64::new(0);
     let mut read_disc = None;
 
     let failures = std::thread::scope(|scope| -> Result<Vec<String>> {
         let (sender, receiver) = mpsc::channel::<Raw<'_>>();
-        let reading = &reading;
+        let (reading, work) = (&reading, &work);
         let writer = scope.spawn(move || -> Result<Vec<String>> {
             let sink = Behind { job, reading };
             let mut failures = Vec::new();
             for raw in receiver {
-                let result = write(context, ffmpeg, ffprobe, &raw, format, &sink);
+                let result = write(context, work, ffmpeg, ffprobe, &raw, format, &sink);
                 std::fs::remove_file(&raw.file).ok();
                 match result {
                     Ok(()) => {}
@@ -154,7 +166,7 @@ pub fn run(context: &Context<'_>, picks: &[TitlePick], format: VideoFormat) -> R
             }
             Ok(failures)
         });
-        let read = read_all(context, &work, &titles, read_weight, &sender);
+        let read = read_all(context, work, &titles, read_weight, &sender, &lost);
         drop(sender);
         if read.is_err() {
             // What was read stays worth finishing, unless the user stopped the job.
@@ -176,7 +188,10 @@ pub fn run(context: &Context<'_>, picks: &[TitlePick], format: VideoFormat) -> R
     if failures.is_empty() {
         context.eject_if_wanted(read_disc);
     }
+    let lost = lost.into_inner();
     match failures.len() {
+        // The same as for a CD: the files are there, but nobody should throw the disc out because of them.
+        0 if lost > 0 => Err(Error::Partial(format!("{lost} sectors could not be read, so there are gaps; the files were kept. Clean the disc and rip it again."))),
         0 => Ok(()),
         _ if titles.len() == 1 => Err(Error::other(failures.into_iter().next().unwrap_or_default())),
         n if n < titles.len() => Err(Error::Partial(format!("{n} of {} titles failed. {}", titles.len(), failures[0]))),
@@ -238,7 +253,7 @@ fn describe(context: &Context<'_>, titles: &[(&TitlePick, &Title)]) -> Result<()
 }
 
 fn read_all<'a>(
-    context: &Context<'_>, work: &WorkDir, titles: &[(&'a TitlePick, &'a Title)], weight: u32, sender: &mpsc::Sender<Raw<'a>>,
+    context: &Context<'_>, work: &WorkDir, titles: &[(&'a TitlePick, &'a Title)], weight: u32, sender: &mpsc::Sender<Raw<'a>>, lost: &AtomicU64,
 ) -> Result<Vec<String>> {
     let job = context.job;
     let disc = &job.spec.disc;
@@ -259,13 +274,15 @@ fn read_all<'a>(
         job.cancel.check()?;
         job.begin_step(weight);
         job.send(Event::Step { name: format!("Reading {}", call(job, title)) });
-        match read(context, work, &mut backend, order, pick, title) {
+        match read(context, work, &mut backend, order, pick, title, lost) {
             Ok(raw) => {
                 // The writer only goes away when it was cancelled, which the next check notices.
                 sender.send(raw).ok();
             }
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Err(error @ (Error::Protected { .. } | Error::MissingTool { .. } | Error::NoDisc)) => return Err(error),
+            // There will be none for the next title either.
+            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::StorageFull => return Err(Error::Io(error)),
             Err(error) => {
                 job.warn(&format!("{}: {error}", title.name));
                 failures.push(format!("{}: {error}", title.name));
@@ -276,7 +293,7 @@ fn read_all<'a>(
     Ok(failures)
 }
 
-fn read<'a>(context: &Context<'_>, work: &WorkDir, backend: &mut Backend, order: usize, pick: &'a TitlePick, title: &'a Title) -> Result<Raw<'a>> {
+fn read<'a>(context: &Context<'_>, work: &WorkDir, backend: &mut Backend, order: usize, pick: &'a TitlePick, title: &'a Title, lost: &AtomicU64) -> Result<Raw<'a>> {
     let job = context.job;
     let mut raw = Raw { pick, title, file: PathBuf::new(), subtitles: Vec::new(), matroska: None };
     match backend {
@@ -291,6 +308,7 @@ fn read<'a>(context: &Context<'_>, work: &WorkDir, backend: &mut Backend, order:
             let mut out = BufWriter::with_capacity(1 << 20, File::create(&raw.file)?);
             let stats = scan.copy_title(title.id, &mut **sectors, &mut out, Some(&mut subtitles), job, &job.cancel)?;
             out.flush()?;
+            lost.fetch_add(stats.bad_sectors, Ordering::Relaxed);
             if stats.bad_sectors > 0 {
                 job.warn(&format!("{} sectors of {} could not be read", stats.bad_sectors, title.name));
             }
@@ -329,7 +347,7 @@ fn read<'a>(context: &Context<'_>, work: &WorkDir, backend: &mut Backend, order:
             let sink = MakeMkvProgress { job, title, meter: Mutex::new(Meter::new()), saving: AtomicBool::new(false) };
             let tool = context.tools.require_makemkvcon()?;
             raw.file = crate::makemkv::rip_title_with_min_length(
-                tool, context.source(), title.id, Some(MAKEMKV_MIN_SECONDS), Some(&profile), &work.0, &sink, &job.cancel,
+                tool, context.source(), title.id, Some(MAKEMKV_MIN_SECONDS), Some(&profile), &work.path, &sink, &job.cancel,
             )?;
             raw.matroska = Some(title.streams.iter().filter(|s| cores || !(s.kind == StreamKind::Audio && s.derived)).cloned().collect());
         }
@@ -400,7 +418,7 @@ fn track_name(stream: &Stream, found: Option<&Found>) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-fn write(context: &Context<'_>, ffmpeg: &Tool, ffprobe: &Tool, raw: &Raw<'_>, format: VideoFormat, sink: &dyn EventSink) -> Result<()> {
+fn write(context: &Context<'_>, work: &WorkDir, ffmpeg: &Tool, ffprobe: &Tool, raw: &Raw<'_>, format: VideoFormat, sink: &dyn EventSink) -> Result<()> {
     let job = context.job;
     let cancel = &job.cancel;
     cancel.check()?;
@@ -408,7 +426,13 @@ fn write(context: &Context<'_>, ffmpeg: &Tool, ffprobe: &Tool, raw: &Raw<'_>, fo
     name.push(".");
     name.push(format.extension());
     let target = PathBuf::from(name);
-    let _folder = Folder::of(&target)?;
+    let finish = |made: &Path| -> Result<()> {
+        let _folder = Folder::of(&target)?;
+        let path = finish_file(made, &target)?;
+        let bytes = std::fs::metadata(&path)?.len();
+        sink.send(Event::FileWritten { path, bytes });
+        Ok(())
+    };
     let found = probe::streams(ffprobe, &raw.file, cancel)?;
 
     let pairs: Vec<(&Stream, u32)> = match &raw.matroska {
@@ -416,10 +440,7 @@ fn write(context: &Context<'_>, ffmpeg: &Tool, ffprobe: &Tool, raw: &Raw<'_>, fo
             let pairs = align(expected, &found);
             let picked: Vec<_> = pairs.iter().copied().filter(|(s, _)| raw.pick.streams.contains(&s.index)).collect();
             if format == VideoFormat::LosslessMkv && picked.len() == found.len() {
-                let path = finish_file(&raw.file, &target)?;
-                let bytes = std::fs::metadata(&path)?.len();
-                sink.send(Event::FileWritten { path, bytes });
-                return Ok(());
+                return finish(&raw.file);
             }
             picked
         }
@@ -449,6 +470,8 @@ fn write(context: &Context<'_>, ffmpeg: &Tool, ffprobe: &Tool, raw: &Raw<'_>, fo
     let first_audio = pairs.iter().find(|(s, _)| s.kind == StreamKind::Audio).map(|(s, _)| s.index);
     let video = found.iter().find(|f| f.kind == StreamKind::Video);
     let hdr = video.is_some_and(|v| v.transfer == "smpte2084" || v.transfer == "arib-std-b67");
+    // Made among the unfinished work: two discs of one name can be written at the same time.
+    let output = work.file(format!("title-{}.{}", raw.title.id, format.extension()));
     let mux = MuxJob {
         input: raw.file.clone(),
         vobsubs: raw.subtitles.clone(),
@@ -474,7 +497,7 @@ fn write(context: &Context<'_>, ffmpeg: &Tool, ffprobe: &Tool, raw: &Raw<'_>, fo
                 title: track_name(s, found.iter().find(|f| f.index == *index)),
             })
             .collect(),
-        output: unique_path(&target),
+        output: output.clone(),
         title: match &job.spec.film {
             Some(film) if raw.title.main => Some(film.title.clone()),
             _ => Path::new(&raw.pick.file_stem).file_name().map(|n| n.to_string_lossy().into_owned()),
@@ -486,14 +509,16 @@ fn write(context: &Context<'_>, ffmpeg: &Tool, ffprobe: &Tool, raw: &Raw<'_>, fo
     };
     if format == VideoFormat::LosslessMkv {
         sink.send(Event::Step { name: format!("Writing {}", call(job, raw.title)) });
-        return ffmpeg::remux(ffmpeg, &mux, sink, cancel);
+        ffmpeg::remux(ffmpeg, &mux, &Unnamed(sink), cancel)?;
+        return finish(&output);
     }
     let preset = preset(format, context.settings, context.job.spec.disc.kind, video.is_some_and(|v| v.ten_bit));
     sink.send(Event::Step { name: "Waiting for the encoder".into() });
     let _encoder = context.resources.encoders.acquire(cancel)?;
     sink.send(Event::Step { name: format!("Encoding {}", call(job, raw.title)) });
     sink.send(Event::Progress(Progress::default()));
-    ffmpeg::encode(ffmpeg, &mux, &preset, sink, cancel)
+    ffmpeg::encode(ffmpeg, &mux, &preset, &Unnamed(sink), cancel)?;
+    finish(&output)
 }
 
 fn preset(format: VideoFormat, settings: &Settings, kind: DiscKind, ten_bit: bool) -> VideoPreset {

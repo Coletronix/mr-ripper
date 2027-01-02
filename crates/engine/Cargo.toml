@@ -21,3 +21,6 @@ toml.workspace = true
 getrandom.workspace = true
 ring = "0.17"
 tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

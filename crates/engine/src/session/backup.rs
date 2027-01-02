@@ -1,11 +1,10 @@
 //! A playable copy of the whole disc, which can be ripped from later.
-use super::{Context, Meter, WorkDir, finish_file, open};
+use super::{Context, Meter, WorkDir, finish_file, folder_size, open};
 use crate::job::Phase;
-use crate::naming::sanitize_component;
-use mrr_core::{CancelToken, DiscKind, Error, Event, EventSink, Result, SECTOR, SectorReader, Source};
+use crate::naming::{place, sanitize_component};
+use mrr_core::{CancelToken, DiscKind, Error, Event, EventSink, Presence, Result, SECTOR, SectorReader, Source};
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 const CHUNK: u64 = 128;
@@ -21,15 +20,18 @@ pub(super) fn image(reader: &mut dyn SectorReader, out: &mut dyn Write, sink: &d
     let mut buffer = vec![0; CHUNK as usize * SECTOR];
     let mut meter = Meter::new();
     let mut bad = Vec::new();
+    let mut presence = Presence::default();
     let mut lba = 0;
     while lba < total {
         cancel.check()?;
         let count = CHUNK.min(total - lba);
         let chunk = &mut buffer[..count as usize * SECTOR];
         match reader.read_sectors(lba, chunk) {
-            Ok(()) => {}
+            Ok(()) => presence.saw(lba),
             Err(err @ (Error::NoDisc | Error::Protected { .. } | Error::Cancelled)) => return Err(err),
             Err(_) => {
+                presence.check_reader(reader)?;
+                let bad_before = bad.len();
                 for (index, sector) in chunk.as_chunks_mut::<SECTOR>().0.iter_mut().enumerate() {
                     cancel.check()?;
                     let at = lba + index as u64;
@@ -39,6 +41,7 @@ pub(super) fn image(reader: &mut dyn SectorReader, out: &mut dyn Write, sink: &d
                         match reader.read_sectors(at, sector) {
                             Ok(()) => {
                                 recovered = true;
+                                presence.saw(at);
                                 break;
                             }
                             Err(err @ (Error::NoDisc | Error::Protected { .. } | Error::Cancelled)) => return Err(err),
@@ -54,6 +57,10 @@ pub(super) fn image(reader: &mut dyn SectorReader, out: &mut dyn Write, sink: &d
                         }
                     }
                 }
+                // It may also have gone away in the middle of these.
+                if bad.len() > bad_before {
+                    presence.check_reader(reader)?;
+                }
             }
         }
         out.write_all(chunk)?;
@@ -61,6 +68,9 @@ pub(super) fn image(reader: &mut dyn SectorReader, out: &mut dyn Write, sink: &d
         if let Some(progress) = meter.tick(lba * SECTOR as u64, total * SECTOR as u64, Some(lba)) {
             sink.send(Event::Progress(progress));
         }
+    }
+    if bad.len() as u64 == total {
+        return Err(Error::other("not one sector of the disc could be read"));
     }
     Ok(bad)
 }
@@ -117,6 +127,7 @@ pub fn run_iso(context: &Context<'_>, requested_name: &str) -> Result<()> {
     let reader = context.reader();
     let slot = reader.acquire(&job.cancel)?;
     job.set_phase(Phase::Reading);
+    context.same_disc()?;
     if disc.bytes > 0 {
         context.need_space(disc.bytes)?;
     }
@@ -206,6 +217,7 @@ pub fn run(context: &Context<'_>) -> Result<()> {
     let reader = context.reader();
     let slot = reader.acquire(&job.cancel)?;
     job.set_phase(Phase::Reading);
+    context.same_disc()?;
     if disc.bytes > 0 {
         context.need_space(disc.bytes)?;
     }
@@ -231,7 +243,7 @@ pub fn run(context: &Context<'_>) -> Result<()> {
         crate::makemkv::backup(tool, context.source(), &copy, &sink, &job.cancel)?;
         let (path, bytes) = if copy.is_dir() {
             let bytes = folder_size(&copy);
-            (finish_folder(&copy, &job.spec.out_dir, &name)?, bytes)
+            (place(&copy, &job.spec.out_dir.join(&name))?, bytes)
         } else {
             if let Ok(file) = File::open(&copy) {
                 let _ = file.sync_all();
@@ -259,27 +271,6 @@ pub fn run(context: &Context<'_>) -> Result<()> {
     drop(source);
     context.release(slot);
     Ok(())
-}
-
-/// Moves a finished folder to its final name without replacing anything. Not `finish_file`: a folder has no extension,
-/// even when its name has a dot in it.
-fn finish_folder(from: &Path, parent: &Path, name: &str) -> Result<PathBuf> {
-    let free = |n: u32| parent.join(if n == 1 { name.to_owned() } else { format!("{name} ({n})") });
-    let to = (1..).map(free).find(|path| !path.exists()).unwrap_or_else(|| parent.join(name));
-    std::fs::rename(from, &to)?;
-    Ok(to)
-}
-
-fn folder_size(path: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(path) else { return 0 };
-    entries
-        .flatten()
-        .map(|e| match e.metadata() {
-            Ok(meta) if meta.is_dir() => folder_size(&e.path()),
-            Ok(meta) => meta.len(),
-            Err(_) => 0,
-        })
-        .sum()
 }
 
 #[cfg(test)]
@@ -317,6 +308,39 @@ mod tests {
         assert_eq!(out.len(), 300 * SECTOR);
         assert_eq!((out[199 * SECTOR], out[200 * SECTOR], out[201 * SECTOR]), (199, 0, 201));
         assert_eq!(*issues.lock().unwrap(), [200]);
+    }
+
+    #[test]
+    fn a_source_that_goes_away_is_no_damage() {
+        /// A drive that was pulled out, or a share that went offline, with only a little left to read.
+        struct Unplugged;
+        impl SectorReader for Unplugged {
+            fn sector_count(&self) -> u64 {
+                1000
+            }
+            fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> Result<()> {
+                GONE.with(|gone| gone.set(gone.get() || lba + (buf.len() / SECTOR) as u64 > 900));
+                if GONE.with(|gone| gone.get()) { Err(Error::other("SG_IO host error")) } else { Ok(()) }
+            }
+        }
+        thread_local!(static GONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        let mut out = Vec::new();
+        let result = image(&mut Unplugged, &mut out, &mrr_core::NullSink, &CancelToken::new());
+        assert!(matches!(result, Err(Error::NoDisc)), "{result:?}");
+    }
+
+    #[test]
+    fn a_disc_of_which_nothing_can_be_read_is_no_copy() {
+        struct Dead;
+        impl SectorReader for Dead {
+            fn sector_count(&self) -> u64 {
+                300
+            }
+            fn read_sectors(&mut self, lba: u64, _: &mut [u8]) -> Result<()> {
+                Err(Error::BadSector { lba, reason: "dirt".into() })
+            }
+        }
+        assert!(image(&mut Dead, &mut Vec::new(), &mrr_core::NullSink, &CancelToken::new()).is_err());
     }
 
     #[test]

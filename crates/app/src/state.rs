@@ -214,7 +214,7 @@ impl State {
             }
         }));
         let queue = Arc::new(queue);
-        let settings = if demo { Settings::default() } else { Settings::load() };
+        let (settings, trouble) = if demo { Default::default() } else { Settings::load() };
         let mut state = Self {
             saved_settings: settings.clone(),
             settings,
@@ -243,6 +243,19 @@ impl State {
             watcher: None,
             demo,
         };
+        if let Some(trouble) = trouble {
+            let text = match Settings::keep_damaged() {
+                Ok(path) => {
+                    // Now, or the next start would find no file at all.
+                    if let Err(error) = state.settings.save(&state.settings) {
+                        log::warn!("the settings were not saved: {error}");
+                    }
+                    format!("{trouble}. The old file was kept as {}", path.display())
+                }
+                Err(error) => format!("{trouble}. It could not be kept: {error}"),
+            };
+            state.toasts.push(Toast { level: LogLevel::Warning, text, until: 30.0 });
+        }
         state.load_plugins();
         if !demo {
             state.detect_tools();
@@ -524,16 +537,17 @@ impl State {
         }
         self.watch_setup();
         for job in self.queue.jobs() {
-            let (over, failed) = {
+            let (over, failed, lost) = {
                 let state = job.state();
                 let failed = if let mrr_engine::job::Phase::Failed(reason) = &state.phase { Some(reason.clone()) } else { None };
-                (state.phase == mrr_engine::job::Phase::Done || failed.is_some(), failed)
+                (state.phase == mrr_engine::job::Phase::Done || failed.is_some(), failed, state.lost_sectors())
             };
             if over && self.finished.insert(job.id) && !self.demo {
                 if matches!(job.spec.work, Work::Backup | Work::Iso { .. }) {
                     self.find_backups();
                 }
                 match failed {
+                    None if lost > 0 => self.toast(LogLevel::Warning, format!("{} has problems: {lost} sectors could not be read", job.spec.title())),
                     None => self.toast(LogLevel::Info, format!("{} is ready", job.spec.title())),
                     Some(reason) => self.toast(LogLevel::Error, format!("{}: {reason}", job.spec.title())),
                 }
@@ -543,12 +557,15 @@ impl State {
             self.toast(LogLevel::Error, format!("{name}: {reason}"));
         }
         if self.settings != self.saved_settings && !self.demo && !self.ctx.input(|i| i.pointer.any_down()) {
-            if self.settings.plugins != self.saved_settings.plugins {
-                self.dispatcher.configure(self.plugins.clone(), self.settings.plugins.clone());
+            let plugins = self.saved_settings.plugins.clone();
+            match self.settings.save(&self.saved_settings) {
+                // With what another window changed in the meantime.
+                Ok(all) => self.settings = all,
+                Err(error) => self.toast(LogLevel::Error, format!("Settings were not saved: {error}")),
             }
             self.saved_settings = self.settings.clone();
-            if let Err(error) = self.settings.save() {
-                self.toast(LogLevel::Error, format!("Settings were not saved: {error}"));
+            if self.settings.plugins != plugins {
+                self.dispatcher.configure(self.plugins.clone(), self.settings.plugins.clone());
             }
         }
     }

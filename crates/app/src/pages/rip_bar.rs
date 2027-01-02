@@ -9,6 +9,8 @@ use eframe::egui::{self, Align, Layout, Rect, Role, Sense, Stroke, StrokeKind, U
 use mrr_core::DiscKind;
 use mrr_engine::job::Work;
 use mrr_engine::settings::{AudioFormat, GameFormat, VideoFormat};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 pub const HEIGHT: f32 = 104.0;
 
@@ -70,7 +72,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
     ui.vertical(|ui| {
         ui.set_width(room);
         let dir = if data { app.state.settings.backup_dir.clone() } else { app.state.output_dir(kind).to_owned() };
-        let free = free_space(ui, &dir);
+        let free = looked_up(ui, "free space", &dir, mrr_engine::space::free).flatten();
         let short = free.is_some_and(|free| size > free);
         let note = match free {
             Some(free) if short => format!("needs {}, only {} free", bytes(size), bytes(free)),
@@ -87,7 +89,8 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
             Work::Game { name, .. } => {
                 // The same name the rip will use, including a " (2)" when the folder exists.
                 let folder = mrr_engine::game::folder_name(name, &spec.disc.name);
-                let path = mrr_engine::naming::unique_path(&spec.out_dir.join(&folder));
+                let wanted = spec.out_dir.join(&folder);
+                let path = looked_up(ui, "free folder", &wanted, mrr_engine::naming::unique_folder).unwrap_or(wanted);
                 let folder = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(folder);
                 Some(format!("{folder}/  (ISO + Play.bat + play.sh)"))
             }
@@ -102,7 +105,8 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
                     "Disc"
                 };
                 let safe = mrr_engine::naming::sanitize_component(raw);
-                let path = mrr_engine::naming::unique_path(&spec.out_dir.join(format!("{safe}.iso")));
+                let wanted = spec.out_dir.join(format!("{safe}.iso"));
+                let path = looked_up(ui, "free file", &wanted, mrr_engine::naming::unique_path).unwrap_or(wanted);
                 let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| format!("{safe}.iso"));
                 Some(file)
             }
@@ -171,16 +175,28 @@ fn folder(ui: &mut Ui, path: &str) -> egui::Response {
     response.on_hover_text("Choose another folder")
 }
 
-/// Free space where the rip goes, asked at most every few seconds.
-fn free_space(ui: &Ui, dir: &std::path::Path) -> Option<u64> {
-    let id = egui::Id::unique("free space").with(dir);
-    let now = ui.input(|i| i.time);
-    if let Some((then, free)) = ui.data(|d| d.get_temp::<(f64, Option<u64>)>(id))
-        && now - then < 4.0
-    {
-        return free;
+/// What a look at the disk says about a path, asked at most every few seconds and never waited for: the disk may be on a
+/// network share that went away, and every question about it then takes minutes. `None` until there is an answer.
+fn looked_up<T: Clone + Send + Sync + 'static>(ui: &Ui, what: &str, path: &Path, look: fn(&Path) -> T) -> Option<T> {
+    struct Answer<T> {
+        asked: f64,
+        busy: bool,
+        value: Option<T>,
     }
-    let free = mrr_engine::space::free(dir);
-    ui.data_mut(|d| d.insert_temp(id, (now, free)));
-    free
+    let id = egui::Id::unique(what).with(path);
+    let now = ui.input(|i| i.time);
+    let shared = ui.data_mut(|d| d.get_temp_mut_or_insert_with(id, || Arc::new(Mutex::new(Answer::<T> { asked: f64::MIN, busy: false, value: None }))).clone());
+    let mut answer = shared.lock().unwrap_or_else(|e| e.into_inner());
+    if !answer.busy && now - answer.asked > 4.0 {
+        (answer.asked, answer.busy) = (now, true);
+        let (shared, path, ctx) = (shared.clone(), path.to_owned(), ui.ctx().clone());
+        std::thread::spawn(move || {
+            let value = look(&path);
+            let mut answer = shared.lock().unwrap_or_else(|e| e.into_inner());
+            (answer.value, answer.busy) = (Some(value), false);
+            drop(answer);
+            ctx.request_repaint();
+        });
+    }
+    answer.value.clone()
 }

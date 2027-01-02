@@ -1,7 +1,10 @@
 //! Everything the user can choose, saved as JSON.
 use crate::film::{Database, tmdb::Tmdb, wikidata::Wikidata};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use serde_json::{Map, Value};
+use std::collections::BTreeSet;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VideoFormat {
@@ -263,28 +266,110 @@ impl Settings {
         [Names::Plain, Names::Jellyfin].into_iter().find(|names| names.film() == self.movie_template)
     }
 
-    pub fn load() -> Self {
-        let path = config_dir().join("settings.json");
-        match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-                log::warn!("{} is not readable ({error}); using defaults", path.display());
-                Self::default()
-            }),
-            Err(_) => Self::default(),
+    /// What is saved, and a word about it if that is damaged. Nothing on the disk is changed.
+    pub fn load() -> (Self, Option<String>) {
+        Self::load_from(&config_dir())
+    }
+
+    fn load_from(dir: &Path) -> (Self, Option<String>) {
+        let path = dir.join(FILE);
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == ErrorKind::NotFound => return (Self::default(), None),
+            Err(error) => return (Self::default(), Some(format!("{} cannot be read ({error}), so the settings are as at first", path.display()))),
+        };
+        match serde_json::from_slice(&bytes) {
+            Ok(settings) => (settings, None),
+            Err(error) => {
+                log::warn!("{}: {error}", path.display());
+                let (settings, found) = Self::salvage(&bytes);
+                let rest = if found { "what could not be read is as at first" } else { "the settings are as at first" };
+                (settings, Some(format!("The settings file is damaged; {rest}")))
+            }
         }
     }
 
-    pub fn save(&self) -> std::io::Result<()> {
+    /// Every setting of a damaged file that makes sense by itself, and whether there was any.
+    fn salvage(bytes: &[u8]) -> (Self, bool) {
+        let mut settings = Self::default();
+        let Ok(Value::Object(found)) = serde_json::from_slice(bytes) else { return (settings, false) };
+        let mut kept = false;
+        for (name, value) in found {
+            let Ok(Value::Object(mut all)) = serde_json::to_value(&settings) else { continue };
+            if all.insert(name, value).is_some()
+                && let Ok(better) = serde_json::from_value(Value::Object(all))
+            {
+                (settings, kept) = (better, true);
+            }
+        }
+        (settings, kept)
+    }
+
+    /// Puts a damaged file aside before the next save takes its place. Returns where it is now.
+    pub fn keep_damaged() -> std::io::Result<PathBuf> {
         let dir = config_dir();
-        std::fs::create_dir_all(&dir)?;
-        let temporary = dir.join("settings.json.new");
+        crate::naming::place(&dir.join(FILE), &dir.join("settings-damaged.json"))
+    }
+
+    /// Saves what has changed since `before`, which is what was loaded or saved last. Whatever another Mr. Ripper has
+    /// saved since then stays, and is in the settings that are returned.
+    pub fn save(&self, before: &Self) -> std::io::Result<Self> {
+        self.save_in(&config_dir(), before)
+    }
+
+    fn save_in(&self, dir: &Path, before: &Self) -> std::io::Result<Self> {
+        let theirs = std::fs::read(dir.join(FILE)).ok().and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok());
+        let all = match theirs {
+            Some(theirs) if theirs != *before => {
+                let value = |settings: &Self| serde_json::to_value(settings).map_err(std::io::Error::other);
+                merge(Some(value(before)?), Some(value(self)?), Some(value(&theirs)?))
+                    .and_then(|merged| serde_json::from_value(merged).ok())
+                    .unwrap_or_else(|| self.clone())
+            }
+            _ => self.clone(),
+        };
+        write_config(dir, FILE, &serde_json::to_vec_pretty(&all).map_err(std::io::Error::other)?)?;
+        Ok(all)
+    }
+}
+
+const FILE: &str = "settings.json";
+
+/// What two programs made of the same value: each one's changes, and ours where both changed the same thing.
+fn merge(before: Option<Value>, ours: Option<Value>, theirs: Option<Value>) -> Option<Value> {
+    match (before, ours, theirs) {
+        (before, ours, theirs) if ours == before => theirs,
+        (before, Some(Value::Object(mut ours)), Some(Value::Object(mut theirs))) => {
+            let mut before = if let Some(Value::Object(before)) = before { before } else { Map::new() };
+            let names: BTreeSet<String> = ours.keys().chain(theirs.keys()).cloned().collect();
+            let merged = names.into_iter().filter_map(|name| {
+                let value = merge(before.remove(&name), ours.remove(&name), theirs.remove(&name))?;
+                Some((name, value))
+            });
+            Some(Value::Object(merged.collect()))
+        }
+        (_, ours, _) => ours,
+    }
+}
+
+/// Writes a file of the program's own, whole or not at all.
+pub fn write_config(dir: &Path, name: &str, data: &[u8]) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    // Another Mr. Ripper may be saving as well.
+    let temporary = dir.join(format!("{name}.{}.new", std::process::id()));
+    let write = || {
         std::fs::write(&temporary, [])?;
         // Links and keys in it are nobody else's business.
         #[cfg(unix)]
         std::fs::set_permissions(&temporary, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
-        std::fs::write(&temporary, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
-        std::fs::rename(temporary, dir.join("settings.json"))
-    }
+        let mut file = std::fs::File::create(&temporary)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, dir.join(name))
+    };
+    write().inspect_err(|_| {
+        std::fs::remove_file(&temporary).ok();
+    })
 }
 
 #[cfg(test)]
@@ -307,5 +392,47 @@ mod tests {
 
         settings.film_lookup = false;
         assert!(settings.film_database().is_none(), "turning film_lookup off disables lookup");
+    }
+
+    #[test]
+    fn a_damaged_file_costs_only_what_is_damaged() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = |text: &str| {
+            std::fs::write(dir.path().join(FILE), text).unwrap();
+            Settings::load_from(dir.path())
+        };
+        let (settings, trouble) = load(r#"{"video_dir": "/films", "video_format": "Betamax", "min_title_seconds": -4, "auto_rip": true, "other": 1}"#);
+        assert!(trouble.is_some() && settings.auto_rip);
+        assert_eq!(settings.video_dir, Path::new("/films"));
+        assert_eq!((settings.video_format, settings.min_title_seconds), (VideoFormat::default(), 120));
+
+        for text in ["", "\0\0\0\0", r#"{"video_dir": "/fil"#, "null"] {
+            let (settings, trouble) = load(text);
+            assert!(trouble.is_some() && settings == Settings::default(), "{text:?}");
+        }
+        std::fs::remove_file(dir.path().join(FILE)).unwrap();
+        assert_eq!(Settings::load_from(dir.path()), (Settings::default(), None), "the first start is no trouble");
+    }
+
+    #[test]
+    fn two_programs_keep_each_others_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut start = Settings::default();
+        start.drive_offsets.insert("Old drive".into(), 6);
+        start.save_in(dir.path(), &Settings::default()).unwrap();
+
+        let (mut first, mut second) = (start.clone(), start.clone());
+        first.video_dir = "/first".into();
+        first.drive_offsets.insert("First drive".into(), 102);
+        let first = first.save_in(dir.path(), &start).unwrap();
+        second.auto_rip = true;
+        second.drive_offsets.remove("Old drive");
+        second.drive_offsets.insert("Second drive".into(), 667);
+        let both = second.save_in(dir.path(), &start).unwrap();
+
+        assert_eq!(both.video_dir, first.video_dir);
+        assert!(both.auto_rip);
+        assert_eq!(both.drive_offsets.into_iter().collect::<Vec<_>>(), [("First drive".into(), 102), ("Second drive".into(), 667)]);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "no temporary file stays");
     }
 }

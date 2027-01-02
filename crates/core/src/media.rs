@@ -92,8 +92,11 @@ pub struct GameInfo {
     pub installer: Option<String>,
     /// Relative path on disc to a direct-run executable, if any.
     pub executable: Option<String>,
-    /// Relative path on disc to a disc icon (`.ico` or `.png`).
+    /// Relative path on disc to the file with the disc's icon: an `.ico`, or a program or library that holds one.
     pub icon: Option<String>,
+    /// Which icon of that file; a negative one is a resource's own number.
+    #[serde(default)]
+    pub icon_index: i32,
     /// Recommended Windows compatibility mode (`"win98"`, `"winxp"`, `"win10"`).
     pub win_compat: String,
     /// True if the disc also contains CD-DA audio tracks (mixed-mode CD).

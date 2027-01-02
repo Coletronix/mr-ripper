@@ -18,6 +18,7 @@ pub struct DetectedGame {
 struct Autorun {
     open: Option<String>,
     icon: Option<String>,
+    icon_index: i32,
     label: Option<String>,
 }
 
@@ -26,7 +27,7 @@ pub fn detect(fs: &mut dyn DiscFs, has_audio_tracks: bool) -> Option<DetectedGam
     let volume_label = fs.volume_label().trim().to_owned();
     let mut files = Vec::new();
     let mut total_files = 0u64;
-    walk(fs, "", 0, 3, &mut files, &mut total_files);
+    walk(fs, "", 0, 3, &mut files, &mut total_files, &mut { MOST_ENTRIES });
     if total_files == 0 {
         return None;
     }
@@ -82,11 +83,9 @@ pub fn detect(fs: &mut dyn DiscFs, has_audio_tracks: bool) -> Option<DetectedGam
         .open
         .as_deref()
         .and_then(|raw| resolve_disc_path(raw, &lower_map));
-    let autorun_icon = autorun
-        .icon
-        .as_deref()
-        .and_then(|raw| resolve_disc_path(raw, &lower_map))
-        .or_else(|| find_root_icon(&files));
+    let named_icon = autorun.icon.as_deref().and_then(|raw| resolve_disc_path(raw, &lower_map));
+    let icon_index = if named_icon.is_some() { autorun.icon_index } else { 0 };
+    let autorun_icon = named_icon.or_else(|| find_root_icon(&files));
 
     let setup_app_name = files
         .iter()
@@ -162,6 +161,7 @@ pub fn detect(fs: &mut dyn DiscFs, has_audio_tracks: bool) -> Option<DetectedGam
             installer,
             executable: direct_exe,
             icon: autorun_icon,
+            icon_index,
             win_compat,
             has_audio_tracks,
             files: total_files,
@@ -169,9 +169,18 @@ pub fn detect(fs: &mut dyn DiscFs, has_audio_tracks: bool) -> Option<DetectedGam
     })
 }
 
-fn walk(fs: &mut dyn DiscFs, dir: &str, depth: usize, max_depth: usize, files: &mut Vec<String>, total_files: &mut u64) {
+fn walk(fs: &mut dyn DiscFs, dir: &str, depth: usize, max_depth: usize, files: &mut Vec<String>, total_files: &mut u64, left: &mut usize) {
+    if depth > DEEPEST {
+        // A folder that holds itself. Two of those would have more ways through them than anyone can count.
+        *left = 0;
+        return;
+    }
     let Ok(entries) = fs.list(dir) else { return };
     for entry in entries {
+        if *left == 0 {
+            return;
+        }
+        *left -= 1;
         if entry.name.is_empty() || entry.name == "." || entry.name == ".." {
             continue;
         }
@@ -183,7 +192,7 @@ fn walk(fs: &mut dyn DiscFs, dir: &str, depth: usize, max_depth: usize, files: &
         if entry.is_dir {
             // Go all the way down so `total_files` counts every file, but list only the
             // shallow ones: detection looks no deeper than `max_depth` folders.
-            walk(fs, &path, depth + 1, max_depth, files, total_files);
+            walk(fs, &path, depth + 1, max_depth, files, total_files, left);
         } else {
             *total_files += 1;
             if depth <= max_depth && files.len() < 4000 {
@@ -317,9 +326,11 @@ fn parse_autorun(text: &str) -> Autorun {
                 }
             }
             "icon" if out.icon.is_none() => {
-                let target = val.split(',').next().unwrap_or(val).trim().trim_matches('"');
+                let (target, index) = val.rsplit_once(',').unwrap_or((val, ""));
+                let target = target.trim().trim_matches('"').trim();
                 if !target.is_empty() {
                     out.icon = Some(target.to_owned());
+                    out.icon_index = index.trim().parse().unwrap_or(0);
                 }
             }
             "label" if out.label.is_none() => {
@@ -332,6 +343,11 @@ fn parse_autorun(text: &str) -> Autorun {
         }
     }
     out
+}
+
+/// The number of the icon that a disc's `autorun.inf` asks for.
+pub(crate) fn icon_index(fs: &mut dyn DiscFs) -> i32 {
+    parse_autorun(&read_text_lossy(fs, "autorun.inf", 32 * 1024)).icon_index
 }
 
 fn strip_exe_args(val: &str) -> String {
@@ -541,6 +557,12 @@ pub fn slugify(name: &str) -> String {
 /// Lists the sectors of the disc that cannot be read, which the ISO itself has no way to show.
 /// Copy protection such as SafeDisc looks for exactly these errors.
 pub const BAD_SECTORS_FILE: &str = "bad-sectors.txt";
+/// The names of the files those sectors belong to, if they belong to any.
+pub const DAMAGED_FILES_FILE: &str = "damaged-files.txt";
+
+/// More than any real disc has: folders within folders, and entries in all of them.
+pub(crate) const DEEPEST: usize = 32;
+pub(crate) const MOST_ENTRIES: usize = 500_000;
 
 /// One `first last` pair per line for a sorted list of sectors.
 pub fn sector_ranges(sectors: &[u64]) -> String {
@@ -575,7 +597,6 @@ pub fn write_bundle(
 ) -> Result<Vec<(PathBuf, u64)>> {
     let mut written = Vec::new();
     let slug = slugify(title);
-    let safe_title = sanitize_component(title);
 
     let manifest = Manifest {
         title,
@@ -610,14 +631,21 @@ pub fn write_bundle(
     let win_ps1 = format!("\u{feff}{win_ps1}");
     write_tracked(game_dir.join("Play.ps1"), win_ps1.as_bytes(), false, &mut written)?;
 
-    let desktop = linux_desktop(game_dir, title, icon_file);
-    write_tracked(game_dir.join(format!("{safe_title}.desktop")), desktop.as_bytes(), true, &mut written)?;
+    written.push(write_desktop(game_dir, game_dir, title, icon_file)?);
 
     let readme = readme_text(title, info, iso_file, has_disc_dir);
     write_tracked(game_dir.join("README.txt"), readme.as_bytes(), false, &mut written)?;
 
     sync_dir(game_dir);
     Ok(written)
+}
+
+/// Writes the menu entry into `made_in`. It names the icon by its full path, in the folder the game will be in.
+pub fn write_desktop(made_in: &Path, folder: &Path, title: &str, icon_file: Option<&str>) -> Result<(PathBuf, u64)> {
+    let mut written = Vec::new();
+    let text = linux_desktop(folder, title, icon_file);
+    write_tracked(made_in.join(format!("{}.desktop", sanitize_component(title))), text.as_bytes(), true, &mut written)?;
+    Ok(written.remove(0))
 }
 
 fn write_tracked(path: PathBuf, data: &[u8], executable: bool, written: &mut Vec<(PathBuf, u64)>) -> Result<()> {
@@ -652,8 +680,17 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\"'\"'"))
 }
 
+/// PowerShell takes curly quotes for straight ones, so a disc called `Kid’s Game` would end the text there and the rest of
+/// its name would be run.
 fn ps_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+    let mut out = String::from("'");
+    for c in s.chars() {
+        if matches!(c, '\'' | '\u{2018}'..='\u{201B}') {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out + "'"
 }
 
 fn win_rel(p: &str) -> String {
@@ -814,10 +851,12 @@ fi
 
 # Keep the .desktop icon path valid even after this folder is moved.
 if [ -f "$DIR/$DESKTOP_FILE" ] && [ -w "$DIR/$DESKTOP_FILE" ]; then
+  # To sed, & stands for what was there before.
+  ICON_DIR="$(printf '%s' "$DIR" | sed 's/[\\&|]/\\&/g')"
   if [ -f "$DIR/icon.png" ]; then
-    sed -i "s|^Icon=.*|Icon=$DIR/icon.png|" "$DIR/$DESKTOP_FILE" 2>/dev/null || true
+    sed -i "s|^Icon=.*|Icon=$ICON_DIR/icon.png|" "$DIR/$DESKTOP_FILE" 2>/dev/null || true
   elif [ -f "$DIR/icon.ico" ]; then
-    sed -i "s|^Icon=.*|Icon=$DIR/icon.ico|" "$DIR/$DESKTOP_FILE" 2>/dev/null || true
+    sed -i "s|^Icon=.*|Icon=$ICON_DIR/icon.ico|" "$DIR/$DESKTOP_FILE" 2>/dev/null || true
   fi
 fi
 
@@ -1198,7 +1237,7 @@ $MountedByUs = $false
 $DiscRoot = $null
 
 function Get-DiscRoot {{
-    if ($IsoPath -and (Test-Path $IsoPath)) {{
+    if ($IsoPath -and (Test-Path -LiteralPath $IsoPath)) {{
         $existing = Get-DiskImage -ImagePath $IsoPath -ErrorAction SilentlyContinue
         if ($existing -and $existing.Attached) {{
             $vol = ($existing | Get-Volume | Select-Object -First 1)
@@ -1214,7 +1253,7 @@ function Get-DiscRoot {{
         }}
     }}
     $fallback = Join-Path $Dir "disc"
-    if (Test-Path $fallback) {{ return $fallback }}
+    if (Test-Path -LiteralPath $fallback) {{ return $fallback }}
     throw "Could not mount $IsoFile and no disc\ folder was found."
 }}
 
@@ -1229,7 +1268,7 @@ function Get-StartMenuLinks {{
         Get-ChildItem -Path $r -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object {{
             try {{
                 $target = $shell.CreateShortcut($_.FullName).TargetPath
-                if ($target -and $target.ToLower().EndsWith('.exe') -and (Test-Path $target)) {{
+                if ($target -and $target.ToLower().EndsWith('.exe') -and (Test-Path -LiteralPath $target)) {{
                     $map[$_.FullName] = $target
                 }}
             }} catch {{}}
@@ -1265,7 +1304,7 @@ try {{
 
     if (-not $Install -and (Test-Path $LaunchRecord)) {{
         $saved = (Get-Content $LaunchRecord -Raw).Trim()
-        if ($saved -and (Test-Path $saved)) {{
+        if ($saved -and (Test-Path -LiteralPath $saved)) {{
             Start-GameExe $saved
             exit 0
         }}
@@ -1514,6 +1553,23 @@ mod tests {
     }
 
     #[test]
+    fn the_icon_may_be_inside_a_program() {
+        let icon = |line: &str| {
+            let mut disc = FakeDisc::new("FORD")
+                .file("autorun.inf", format!("[autorun]\r\nopen=ford.exe\r\n{line}\r\n"))
+                .file("FORD.EXE", fake_pe())
+                .file("intro.bik", b"video")
+                .file("other.ico", b"icon");
+            let info = detect(&mut disc, false).unwrap().info;
+            (info.icon.unwrap(), info.icon_index, icon_index(&mut disc))
+        };
+        assert_eq!(icon("ICON=ford.exe"), ("FORD.EXE".into(), 0, 0));
+        assert_eq!(icon("icon = \"ford.exe\", 3"), ("FORD.EXE".into(), 3, 3));
+        assert_eq!(icon("icon=ford.exe,-101"), ("FORD.EXE".into(), -101, -101));
+        assert_eq!(icon("icon=missing.exe,4"), ("other.ico".into(), 0, 4));
+    }
+
+    #[test]
     fn detects_ps2_and_ignores_plain_data_disc() {
         let mut ps2 = FakeDisc::new("SLUS_20001")
             .file("SYSTEM.CNF", "BOOT2 = cdrom0:\\SLUS_200.01;1\r\nVER = 1.00\r\n");
@@ -1575,6 +1631,55 @@ mod tests {
         wii[0x18..0x1C].copy_from_slice(&0x5D1C_9EA3u32.to_be_bytes());
         assert_eq!(detect_nintendo(&wii).unwrap().info.platform, GamePlatform::Wii);
         assert!(detect_nintendo(&[0u8; 0x400]).is_none());
+    }
+
+    #[test]
+    fn powershell_finds_no_end_of_a_quoted_name_in_it() {
+        // How PowerShell reads a text in single quotes: any of these ends it, unless there are two in a row.
+        fn read(text: &str) -> (String, String) {
+            let quote = |c: char| "'\u{2018}\u{2019}\u{201A}\u{201B}".contains(c);
+            let mut chars = text.chars().skip(1).peekable();
+            let mut out = String::new();
+            while let Some(c) = chars.next() {
+                if quote(c) && chars.next_if(|c| quote(*c)).is_none() {
+                    break;
+                }
+                out.push(c);
+            }
+            (out, chars.collect())
+        }
+        for name in ["Kid\u{2019}s Game", "a\u{2018}; calc; \u{201B}b", "it's", "\u{201A}'\u{2019}", "plain"] {
+            assert_eq!(read(&ps_quote(name)), (name.to_owned(), String::new()));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn play_sh_finds_the_icon_in_a_folder_with_signs_in_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Cops & Robbers [2] $HOME `x`");
+        std::fs::create_dir(&folder).unwrap();
+        let info = GameInfo { platform: GamePlatform::WindowsPc, installer: Some("Setup.exe".into()), ..Default::default() };
+        write_bundle(&folder, "Cops & Robbers", &info, None, true, Some("icon.png")).unwrap();
+        std::fs::write(folder.join("icon.png"), "x").unwrap();
+        let moved = dir.path().join("New | Home & Away");
+        std::fs::rename(&folder, &moved).unwrap();
+        // It stops when it finds no disc, which is after this.
+        let run = std::process::Command::new("bash").arg(moved.join("play.sh")).env("WINE", "true").stdin(std::process::Stdio::null()).stdout(std::fs::File::open("/dev/null").unwrap()).env("PATH", no_dialogs(dir.path())).output().unwrap();
+        assert!(!run.status.success());
+        let entry = std::fs::read_to_string(moved.join("Cops & Robbers.desktop")).unwrap();
+        assert!(entry.contains(&format!("\nIcon={}/icon.png\n", moved.display())), "{entry}");
+    }
+
+    /// The system's programs, without the ones that would open a window.
+    #[cfg(unix)]
+    fn no_dialogs(dir: &Path) -> String {
+        for name in ["zenity", "kdialog"] {
+            let path = dir.join(name);
+            std::fs::write(&path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        format!("{}:{}", dir.display(), std::env::var("PATH").unwrap_or_default())
     }
 
     #[test]

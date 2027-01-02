@@ -95,6 +95,12 @@ fn what_discord_gets() {
 }
 
 #[test]
+fn a_disc_cannot_call_everyone_on_slack() {
+    let (_, _, body) = request("slack", &[("link", "https://hooks.slack.com/x")], "<!channel> Tom & Jerry");
+    assert_eq!(body, json!({ "text": "*&lt;!channel&gt; Tom &amp; Jerry*\nIt took a while" }));
+}
+
+#[test]
 fn what_a_phone_gets() {
     let (url, headers, body) = request("phone", &[("channel", "ripper-abc")], "Film is ready");
     assert_eq!((url.as_str(), headers.len()), ("https://ntfy.sh", 0));

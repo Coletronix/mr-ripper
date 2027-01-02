@@ -37,14 +37,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
 fn entry(app: &mut App, ui: &mut Ui, job: &Job) {
     let tokens = t();
-    let (phase, elapsed, files) = {
+    let (phase, elapsed, files, lost) = {
         let state = job.state();
-        (state.phase.clone(), state.elapsed(), state.files.clone())
+        (state.phase.clone(), state.elapsed(), state.files.clone(), state.lost_sectors())
     };
     let open = app.open_jobs.contains(&job.id);
     card(ui, |ui| {
         ui.horizontal(|ui| {
             let (icon, color) = match &phase {
+                Phase::Done if lost > 0 => (icons::WARNING_CIRCLE, tokens.warning),
                 Phase::Done => (icons::CHECK_CIRCLE, tokens.good),
                 Phase::Failed(_) => (icons::WARNING_CIRCLE, tokens.error),
                 Phase::Cancelled => (icons::MINUS, tokens.dim),
@@ -53,17 +54,6 @@ fn entry(app: &mut App, ui: &mut Ui, job: &Job) {
             };
             let (rect, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, theme::icon_fill(26.0), color);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.add(Label::new(egui::RichText::new(job.spec.title()).font(theme::semibold(14.5))).truncate());
-                let size: u64 = files.iter().map(|f| f.1).sum();
-                let note = match &phase {
-                    Phase::Done if size > 0 => format!("{}  ·  {} in {}", job.spec.summary(), bytes(size), clock(elapsed)),
-                    Phase::Cancelled => format!("{}  ·  stopped", job.spec.summary()),
-                    _ => job.spec.summary(),
-                };
-                ui.label(egui::RichText::new(note).size(12.0).color(tokens.dim));
-            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if kit::icon_button_colored(ui, caret(open), if open { "Hide details" } else { "Files and log" }, tokens.dim).clicked() {
                     if open { app.open_jobs.remove(&job.id) } else { app.open_jobs.insert(job.id) };
@@ -87,11 +77,28 @@ fn entry(app: &mut App, ui: &mut Ui, job: &Job) {
                         }
                     }
                 }
+                // Last, so that a long title gets what the buttons leave.
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.add(Label::new(egui::RichText::new(job.spec.title()).font(theme::semibold(14.5))).truncate());
+                    let size: u64 = files.iter().map(|f| f.1).sum();
+                    let note = match &phase {
+                        Phase::Done if size > 0 => format!("{}  ·  {} in {}", job.spec.summary(), bytes(size), clock(elapsed)),
+                        Phase::Cancelled => format!("{}  ·  stopped", job.spec.summary()),
+                        _ => job.spec.summary(),
+                    };
+                    ui.add(Label::new(egui::RichText::new(note).size(12.0).color(tokens.dim)).truncate());
+                });
             });
         });
         if let Phase::Failed(reason) = &phase {
             ui.add_space(4.0);
             kit::notice(ui, icons::WARNING_CIRCLE, tokens.error, reason);
+        }
+        if phase == Phase::Done && lost > 0 {
+            ui.add_space(4.0);
+            let why = if matches!(job.spec.work, Work::Game { .. }) { " Some games have such places on purpose, as copy protection." } else { " Clean the disc and try again." };
+            kit::notice(ui, icons::WARNING_CIRCLE, tokens.warning, &format!("{lost} sectors could not be read and are blank in the copy.{why}"));
         }
         if !phase.is_over() {
             ui.add_space(2.0);

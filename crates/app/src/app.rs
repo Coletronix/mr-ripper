@@ -3,7 +3,7 @@ use crate::state::State;
 use crate::theme;
 use crate::{Args, commands, demo, pages, shell};
 use eframe::egui::{self, Rect, Ui, UiBuilder, pos2, vec2};
-use mrr_engine::settings::config_dir;
+use mrr_engine::settings::{config_dir, write_config};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -42,11 +42,8 @@ impl Looks {
         std::fs::read(config_dir().join("window.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
     fn save(&self) {
-        let write = || -> std::io::Result<()> {
-            std::fs::create_dir_all(config_dir())?;
-            std::fs::write(config_dir().join("window.json"), serde_json::to_vec_pretty(self)?)
-        };
-        if let Err(error) = write() {
+        let text = serde_json::to_vec_pretty(self).map_err(std::io::Error::other);
+        if let Err(error) = text.and_then(|text| write_config(&config_dir(), "window.json", &text)) {
             log::warn!("window settings were not saved: {error}");
         }
     }
@@ -85,6 +82,9 @@ impl App {
             if let Some(view) = film {
                 demo::film(&mut state, view == "film");
             }
+            if let Some(view) = args.view.as_deref().filter(|v| v.starts_with("long")) {
+                demo::long(&mut state, view == "long-game");
+            }
             if let Some(view) = trouble {
                 demo::trouble(&mut state, view);
             }
@@ -113,8 +113,8 @@ impl App {
             looks.accent = args.accent;
         }
         let place = match (args.view.as_deref(), &args.prefs) {
-            (Some("rips"), _) => Place::Rips,
-            (Some("backups"), _) => Place::Backups,
+            (Some("rips" | "long-rips"), _) => Place::Rips,
+            (Some("backups" | "long-backups"), _) => Place::Backups,
             (Some(view), _) if view.starts_with("plugin") => Place::Plugins,
             (_, Some(_)) => Place::Settings,
             _ => Place::Disc,

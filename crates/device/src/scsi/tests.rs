@@ -512,6 +512,44 @@ fn unit_attention_retries_and_sector_chunking_isolates_bad_sector() {
     assert!(buf[2 * SECTOR..3 * SECTOR].iter().all(|&b| b == 0x33));
 }
 
+#[test]
+fn another_disc_is_not_read_on_from() {
+    for (key, asc) in [(SK_UNIT_ATTENTION, 0x28), (SK_NOT_READY, 0x3A)] {
+        let mut drive = init_mock_drive(0x0040, true, Some(100), 2 * SECTOR);
+        // Right after a disc went in, the first answer may be that it is new.
+        drive.transport_mut().push_sense(SK_UNIT_ATTENTION, 0x28, 0);
+        drive.transport_mut().push_ok(vec![1; SECTOR]);
+        let mut sector = vec![0; SECTOR];
+        drive.read_sectors(10, &mut sector).unwrap();
+
+        drive.transport_mut().push_sense(key, asc, 0);
+        // By now there is a disc in the drive again, and it can be read.
+        for _ in 0..8 {
+            drive.transport_mut().push_ok(vec![2; SECTOR]);
+        }
+        for _ in 0..3 {
+            assert!(matches!(drive.read_sectors(11, &mut sector), Err(Error::NoDisc)));
+            assert!(matches!(drive.read_audio(11, 1, false), Err(Error::NoDisc)));
+        }
+    }
+}
+
+#[test]
+fn a_drive_that_was_reset_reads_on_from_the_same_disc() {
+    let mut drive = init_mock_drive(0x0040, true, Some(100), 2 * SECTOR);
+    let transport = drive.transport_mut();
+    transport.push_ok(vec![1; SECTOR]);
+    transport.push_sense(SK_UNIT_ATTENTION, 0x28, 0);
+    // Sector 10 again: first the drive spins up, then it holds what it held before.
+    transport.push_sense(SK_NOT_READY, 0x04, 0x01);
+    transport.push_ok(vec![1; SECTOR]);
+    transport.push_ok(vec![2; SECTOR]);
+    let mut sector = vec![0; SECTOR];
+    drive.read_sectors(10, &mut sector).unwrap();
+    drive.read_sectors(11, &mut sector).unwrap();
+    assert!(sector.iter().all(|&b| b == 2));
+}
+
 /// A CD whose drive answers every read with success, but with zeros from the first bad sector on.
 fn push_lying_reads(drive: &mut ScsiDrive<MockTransport>, bad: u32, times: usize) {
     for _ in 0..times {

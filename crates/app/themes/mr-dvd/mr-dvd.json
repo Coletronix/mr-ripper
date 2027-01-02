@@ -46,9 +46,9 @@
     "ornaments": [
       { "image": "pictures/vu-meter.svg", "on": "top-bar", "at": "left", "size": [122, 22], "offset": [78, 0] },
       { "image": "pictures/red-switch.svg", "on": "top-bar", "at": "right", "size": [54, 24], "offset": [-148, 0] },
-      { "image": "pictures/amber-lamp.svg", "on": "sidebar", "at": "bottom-left", "size": 20, "offset": [22, -138] },
-      { "image": "pictures/jewel-lights.svg", "on": "bottom-bar", "at": "bottom-left", "size": [146, 18], "offset": [99, -20] },
-      { "image": "pictures/bottom-switch.svg", "on": "bottom-bar", "at": "bottom-left", "size": [62, 16], "offset": [210, -20] }
+      { "image": "pictures/amber-lamp.svg", "on": "sidebar", "at": "bottom-left", "size": 20, "offset": [22, -190] },
+      { "image": "pictures/jewel-lights.svg", "on": "bottom-bar", "at": "bottom-left", "size": [120, 15], "offset": [86, -20] },
+      { "image": "pictures/bottom-switch.svg", "on": "bottom-bar", "at": "bottom-left", "size": [50, 13], "offset": [175, -20] }
     ]
   }
 }

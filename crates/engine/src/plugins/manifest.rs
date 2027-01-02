@@ -216,7 +216,7 @@ pub fn parts(text: &str) -> Vec<Part<'_>> {
         let Some(close) = text[at..].find('}').map(|i| i + at) else { break };
         let (name, filter) = text[at..close].split_once(':').unwrap_or((&text[at..close], ""));
         let word = !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-        if word && ["", "host", "secure"].contains(&filter) {
+        if word && ["", "host", "secure", "slack"].contains(&filter) {
             if from < open {
                 parts.push(Part::Text(&text[from..open]));
             }

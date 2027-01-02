@@ -1,6 +1,8 @@
 //! Output path templating, cross-platform filename sanitisation, and collision-free naming.
 
 use std::collections::BTreeMap;
+use std::fs::OpenOptions;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_CD_TEMPLATE: &str = "{artist}/{album} ({year})/{track:02} - {title}";
@@ -97,31 +99,76 @@ pub fn render_path(base: &Path, template: &str, vars: &Vars, extension: Option<&
     out
 }
 
+/// Whether something has this name already, also a link that leads nowhere.
+fn is_taken(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
 /// Return `path` if it does not exist, or the first non-existing sibling with `" (2)"`, `" (3)"`,
 /// ... inserted before the extension.
 pub fn unique_path(path: &Path) -> PathBuf {
-    if !path.exists() {
+    let stem = path.file_stem().map_or("Untitled".into(), |s| s.to_string_lossy());
+    let ending = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    first_free(path, |n| format!("{stem} ({n}){ending}"))
+}
+
+/// The same for a folder. What comes after a dot in its name is no extension.
+pub fn unique_folder(path: &Path) -> PathBuf {
+    let name = path.file_name().map_or("Untitled".into(), |s| s.to_string_lossy());
+    first_free(path, |n| format!("{name} ({n})"))
+}
+
+fn first_free(path: &Path, numbered: impl Fn(u32) -> String) -> PathBuf {
+    if !is_taken(path) {
         return path.to_path_buf();
     }
+    (2..).map(|n| path.with_file_name(numbered(n))).find(|path| !is_taken(path)).unwrap_or_else(|| path.to_path_buf())
+}
 
-    let parent = path.parent().unwrap_or_else(|| Path::new(""));
-    let stem = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Untitled".to_owned());
-    let ext = path.extension().map(|e| e.to_string_lossy().into_owned());
+/// Renames a file or folder, and fails with `AlreadyExists` rather than take the place of another. Looking first is not
+/// enough: a second rip, or another Mr. Ripper, may finish one of the same name in between.
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    if is_taken(to) {
+        return Err(ErrorKind::AlreadyExists.into());
+    }
+    if from.is_dir() {
+        // A folder never replaces one that has something in it, nor a file.
+        return std::fs::rename(from, to).map_err(|error| match error.kind() {
+            ErrorKind::DirectoryNotEmpty | ErrorKind::NotADirectory => ErrorKind::AlreadyExists.into(),
+            // Windows only says that access is denied.
+            _ if is_taken(to) => ErrorKind::AlreadyExists.into(),
+            _ => error,
+        });
+    }
+    match std::fs::hard_link(from, to) {
+        // The second name is the finished file; that the first one stays is no failure.
+        Ok(()) => {
+            std::fs::remove_file(from).ok();
+            return Ok(());
+        }
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => return Err(error),
+        Err(_) => {}
+    }
+    // Memory cards and many network shares have no links. There the name is taken first, with an empty file.
+    OpenOptions::new().write(true).create_new(true).open(to)?;
+    std::fs::rename(from, to).inspect_err(|_| {
+        std::fs::remove_file(to).ok();
+    })
+}
 
-    for n in 2u32.. {
-        let filename = match &ext {
-            Some(e) if !e.is_empty() => format!("{stem} ({n}).{e}"),
-            _ => format!("{stem} ({n})"),
-        };
-        let candidate = parent.join(filename);
-        if !candidate.exists() {
-            return candidate;
+/// Gives something finished its final name, or that name with a number when it is taken. Returns the name it got.
+pub fn place(from: &Path, to: &Path) -> io::Result<PathBuf> {
+    let folder = from.is_dir();
+    // Each time it fails, someone else was quicker; that does not go on for long.
+    for _ in 0..1000 {
+        let free = if folder { unique_folder(to) } else { unique_path(to) };
+        match rename_new(from, &free) {
+            Ok(()) => return Ok(free),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
         }
     }
-    unreachable!("exhausted u32 collision counter")
+    Err(ErrorKind::AlreadyExists.into())
 }
 
 /// Sanitise a single filename or directory component for safe use on Windows, macOS, and Linux.
@@ -448,5 +495,47 @@ mod tests {
         assert_eq!(p3, dir.join("Movie (3).mkv"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_is_replaced_when_many_finish_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, folder) = (dir.path().join("Film (2018).mkv"), dir.path().join("Dr. Game 2.0"));
+        std::thread::scope(|scope| {
+            for n in 0..40 {
+                let (dir, file, folder) = (dir.path(), &file, &folder);
+                scope.spawn(move || {
+                    let (a, b) = (dir.join(format!("part-{n}")), dir.join(format!("parts-{n}")));
+                    std::fs::write(&a, n.to_string()).unwrap();
+                    std::fs::create_dir(&b).unwrap();
+                    std::fs::write(b.join("x"), n.to_string()).unwrap();
+                    assert_eq!(std::fs::read_to_string(place(&a, file).unwrap()).unwrap(), n.to_string());
+                    assert_eq!(std::fs::read_to_string(place(&b, folder).unwrap().join("x")).unwrap(), n.to_string());
+                });
+            }
+        });
+        let mut names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names.len(), 80, "{names:?}");
+        assert!(names.contains(&"Dr. Game 2.0 (40)".to_owned()) && names.contains(&"Film (2018) (40).mkv".to_owned()), "{names:?}");
+    }
+
+    #[test]
+    fn rename_new_refuses_what_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        std::fs::write(at("new"), "new").unwrap();
+        std::fs::write(at("old"), "old").unwrap();
+        std::fs::create_dir(at("folder")).unwrap();
+        for to in ["old", "folder"] {
+            assert_eq!(rename_new(&at("new"), &at(to)).unwrap_err().kind(), ErrorKind::AlreadyExists);
+            assert_eq!(rename_new(&at("folder"), &at("old")).unwrap_err().kind(), ErrorKind::AlreadyExists);
+        }
+        assert_eq!(std::fs::read(at("old")).unwrap(), b"old");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("nowhere", at("link")).unwrap();
+            assert_eq!(unique_path(&at("link")), at("link (2)"), "a link to a share that is away");
+        }
     }
 }

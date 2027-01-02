@@ -1,6 +1,6 @@
 //! The Movie Database (TMDB): everything about a film, and pictures. Uses a built-in key by default so metadata and
 //! artwork work out of the box, or the user's own key when configured; only the searched title is sent.
-use super::{Candidate, Film, Known, agent, choose, plain};
+use super::{Candidate, Film, Known, agent, choose, looks_like_image, plain};
 use mrr_core::{Error, Result};
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -479,7 +479,12 @@ impl Tmdb {
             ("append_to_response", "keywords,release_dates,videos,images,credits,alternative_titles"),
             ("include_image_language", "en,null"),
         ];
-        Self::parse::<RawFilm>(&self.get(&format!("/movie/{id}"), &query)?).map(RawFilm::into_known)
+        let film = Self::parse::<RawFilm>(&self.get(&format!("/movie/{id}"), &query)?)?;
+        // Some answers are well-formed and say nothing; a film must not lose its name to one.
+        if film.id != id || film.title.trim().is_empty() {
+            return Err(Error::malformed("TMDB's answer is not about this film"));
+        }
+        Ok(film.into_known())
     }
 
     fn try_identify(&self, query: &str, match_name: &str, year: &str, length: Duration) -> Result<(Vec<Candidate>, Option<Film>)> {
@@ -557,7 +562,9 @@ impl Tmdb {
         if response.status().as_u16() != 200 {
             return Err(Error::other(format!("TMDB's picture server answered with error {}", response.status().as_u16())));
         }
-        response.body_mut().with_config().limit(60 << 20).read_to_vec().map_err(failed)
+        let data = response.body_mut().with_config().limit(60 << 20).read_to_vec().map_err(failed)?;
+        // A hotel's login page also comes with status 200, and a poster that is there is never fetched again.
+        if looks_like_image(&data) { Ok(data) } else { Err(Error::malformed("TMDB's picture is not one")) }
     }
 }
 
@@ -578,6 +585,8 @@ pub(crate) mod tests {
       "credits":{"crew":[{"name":"Jane Director","job":"Director"},{"name":"Someone Else","job":"Producer"}],"cast":[{"name":"Lead Actor"},{"name":"Co Star"}]},
       "alternative_titles":{"titles":[{"title":"World Part Two"}]},
       "images":{"logos":[{"file_path":"/l.svg","iso_639_1":"en"},{"file_path":"/l.png","iso_639_1":"en"}]}}"#;
+    pub(crate) const POSTER: &str = "RIFF\0\0\0\0WEBPposter";
+    pub(crate) const BACKDROP: &str = "RIFF\0\0\0\0WEBPbackdrop";
     const SEARCH: &str = r#"{"page":1,"results":[{"id":76,"title":"World","release_date":"2015-06-06"},{"id":77,"title":"World: Part 2","release_date":"2018-06-06"},{"id":78,"title":"World: Part 2 Uncut","release_date":""}]}"#;
 
     /// A stand-in for TMDB. Returns it with the addresses it was asked for.
@@ -601,8 +610,10 @@ pub(crate) mod tests {
                     "/movie/76" => ("200 OK", r#"{"id":76,"title":"World","runtime":124,"release_date":"2015-06-06"}"#.to_owned()),
                     "/movie/78" => ("200 OK", r#"{"id":78,"title":"World: Part 2 Uncut","runtime":null}"#.to_owned()),
                     "/configuration" => ("200 OK", "{}".to_owned()),
-                    "/t/b.jpg" => ("200 OK", "backdrop".to_owned()),
-                    "/t/p.jpg" => ("200 OK", "poster".to_owned()),
+                    "/t/b.jpg" => ("200 OK", BACKDROP.to_owned()),
+                    "/t/p.jpg" => ("200 OK", POSTER.to_owned()),
+                    "/movie/80" => ("200 OK", "{}".to_owned()),
+                    "/t/login.jpg" => ("200 OK", "<html>Welcome to the hotel</html>".to_owned()),
                     _ => ("404 Not Found", "{}".to_owned()),
                 };
                 log.lock().unwrap().push(path);
@@ -687,6 +698,16 @@ pub(crate) mod tests {
         assert_eq!(alt.unwrap().tmdb, 77, "matches TMDB alternative title");
         let (_, edition) = tmdb.identify("World: Part 2 Unrated", "2018", Duration::from_secs(128 * 60)).unwrap();
         assert_eq!(edition.unwrap().tmdb, 77, "strips Unrated suffix to match");
+    }
+
+    #[test]
+    fn answers_that_say_nothing_are_no_answers() {
+        let (tmdb, _) = server();
+        assert!(tmdb.film(80).is_err());
+        assert!(tmdb.picture("/login.jpg").is_err());
+        for text in ["", "null", "[]", "<html>", r#"{"results":null}"#] {
+            assert!(Tmdb::parse::<Page>(text).is_err() || text == "[]", "{text}");
+        }
     }
 
     #[test]

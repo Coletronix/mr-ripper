@@ -184,6 +184,43 @@ pub fn trouble(state: &mut State, name: &str) {
     }
 }
 
+/// Names as long as discs and the internet can make them, and rips that went wrong (`--demo --view long`, `long-rips`
+/// and `long-backups`; `long-game` opens a game).
+pub fn long(state: &mut State, game: bool) {
+    const NAME: &str = "The Extraordinarily Long and Winding Orbit of Commander Ferdinand Blumenthal-Oppenheimer: Part II, The Return to the Glasshouse at the Edge of the World (Collector’s Edition)";
+    let source = Source::Iso("/home/me/long.iso".into());
+    let job = |id, work: Work, phase: Phase| {
+        let disc = Disc { kind: DiscKind::Dvd, name: NAME.into(), ..Default::default() };
+        let job = Job::new(id, JobSpec { source: source.clone(), disc, work, out_dir: "/home/me/Videos".into(), film: None }, Arc::new(|| {}));
+        job.set_phase(Phase::Reading);
+        job.send(Event::SectorIssue { lba: 5_000, count: 118, recovered: false });
+        job.send(Event::FileWritten { path: format!("/home/me/Videos/{NAME}/{NAME}.iso").into(), bytes: 7_900_000_000 });
+        job.set_phase(phase);
+        state.queue.adopt(job);
+    };
+    job(903, Work::Iso { name: NAME.into() }, Phase::Done);
+    job(904, Work::Backup, Phase::Failed("The disc came out of the drive, or the drive stopped answering, before everything was read. Put the disc back in and rip it again.".into()));
+    job(905, Work::Backup, Phase::Reading);
+    for folder in state.backups.iter_mut().flatten() {
+        folder.path = format!("/mnt/nas/{NAME}/Backups").into();
+        folder.found.iter_mut().flatten().for_each(|backup| backup.name = NAME.into());
+    }
+    for tab in &mut state.tabs {
+        let TabState::Ready { scan, selection } = &mut tab.state else { continue };
+        selection.name = NAME.into();
+        (selection.album.title, selection.album.artist, selection.album.genre) = (NAME.into(), NAME.into(), "Progressive Chamber Folk".into());
+        selection.album.tracks.iter_mut().for_each(|track| track.title = NAME.into());
+        for stream in scan.disc.titles.iter_mut().flat_map(|title| &mut title.streams) {
+            stream.note = "Commentary by the director, two of the writers and the composer".into();
+        }
+        if game {
+            scan.disc.kind = DiscKind::Game;
+            let program = Some(format!("{NAME}/System/Setup.exe"));
+            scan.disc.game = Some(GameInfo { platform: GamePlatform::WindowsPc, volume_label: "THE_LONG_ORBIT".into(), autorun: program.clone(), installer: program, files: 4_120, ..Default::default() });
+        }
+    }
+}
+
 pub fn tools(state: &mut State) {
     let tool = |path: &str, version: &str| Some(Tool::new(path, version));
     state.tools = Arc::new(Tools { ffmpeg: tool("/usr/bin/ffmpeg", "7.1"), ffprobe: tool("/usr/bin/ffprobe", "7.1"), makemkvcon: tool("/usr/bin/makemkvcon", "MakeMKV v2.1.0"), ..Default::default() });

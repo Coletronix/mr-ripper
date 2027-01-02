@@ -65,6 +65,8 @@ impl Values<'_> {
         match filter {
             "host" => text.split_once("://").map_or(text.as_str(), |(_, rest)| rest).trim_end_matches('/').to_owned(),
             "secure" => (!text.starts_with("http://")).to_string(),
+            // To Slack, `<!channel>` in a disc's name would be a call to everyone.
+            "slack" => text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"),
             _ => text,
         }
     }
@@ -269,7 +271,7 @@ impl Action {
     pub fn perform(&self) -> Result<(), Trouble> {
         match self {
             Self::Web { method, url, headers, body } => web(method, url, headers, body.as_ref()),
-            Self::Run { program, args, env, input } => run(program, args, env, input),
+            Self::Run { program, args, env, input } => run(program, args, env, input, LONGEST_RUN),
         }
     }
 }
@@ -305,7 +307,22 @@ fn web(method: &str, url: &str, headers: &[(String, String)], body: Option<&(&'s
     Err(Trouble { reason, passing: status.is_server_error() || status.as_u16() == 429 })
 }
 
-fn run(program: &std::path::Path, args: &[String], env: &[(String, String)], input: &str) -> Result<(), Trouble> {
+/// The last of a file's first `length` bytes. The place at which the program writes next must not move, which it would
+/// with a seek; Windows has no other way.
+fn tail(file: &std::fs::File, length: u64) -> Vec<u8> {
+    let mut last = vec![0; 4096];
+    #[cfg(unix)]
+    let read = std::os::unix::fs::FileExt::read_at(file, &mut last, length.saturating_sub(4096)).unwrap_or(0);
+    #[cfg(not(unix))]
+    let read = {
+        let _ = (file, length);
+        0
+    };
+    last.truncate(read);
+    last
+}
+
+fn run(program: &std::path::Path, args: &[String], env: &[(String, String)], input: &str, longest: Duration) -> Result<(), Trouble> {
     let failed = |reason: String| Trouble { reason, passing: false };
     let mut all: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
     let mut start = program;
@@ -329,28 +346,65 @@ fn run(program: &std::path::Path, args: &[String], env: &[(String, String)], inp
         failed(format!("{} did not start: {error}{hint}", program.display()))
     })?;
     let began = Instant::now();
+    // The end of what was thrown away: it may have been the last it had to say.
+    let mut before = Vec::new();
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if began.elapsed() > LONGEST_RUN => {
+            Ok(None) if began.elapsed() > longest => {
+                // With everything it started, or a script's own programs would go on. They are one group; see above.
+                #[cfg(unix)]
+                // SAFETY: the child was not waited for, so its number is still its own.
+                unsafe {
+                    libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+                }
                 child.kill().ok();
                 child.wait().ok();
-                return Err(failed("The program did not end within 12 hours and was stopped".into()));
+                return Err(failed(format!("The program did not end within {} hours and was stopped", longest.as_secs() / 3600)));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
             Err(error) => return Err(failed(error.to_string())),
         }
         // Only its last words matter; one that never stops talking must not fill the disk.
-        if said.metadata().is_ok_and(|about| about.len() > MOST_SAID) {
+        if let Some(length) = said.metadata().ok().map(|about| about.len()).filter(|length| *length > MOST_SAID) {
+            before = tail(&said, length);
             said.set_len(0).ok();
         }
     };
     if status.success() {
         return Ok(());
     }
-    let mut last = Vec::new();
+    let mut last = before;
     let end = said.metadata().map_or(0, |about| about.len());
     said.seek(SeekFrom::Start(end.saturating_sub(4096))).and_then(|_| said.read_to_end(&mut last)).ok();
+    // Where something was thrown away, the file is empty up to what came after.
+    last.retain(|byte| *byte != 0);
     let last = String::from_utf8_lossy(&last).trim_matches(['\0', ' ', '\r', '\n', '\t']).lines().last().unwrap_or_default().to_owned();
     Err(failed(format!("The program ended with an error ({status}). {last}").trim().to_owned()))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn sh(script: &str, seconds: u64) -> Result<(), Trouble> {
+        run("/bin/sh".as_ref(), &["-c".into(), script.into()], &[], "{}", Duration::from_secs(seconds))
+    }
+
+    #[test]
+    fn a_script_that_hangs_is_stopped_with_all_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = dir.path().join("mark");
+        let reason = sh(&format!("(sleep 2; touch '{}') & sleep 60", mark.display()), 1).unwrap_err().reason;
+        assert!(reason.contains("was stopped"), "{reason}");
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!mark.exists(), "a program of the script went on");
+    }
+
+    #[test]
+    fn a_flood_of_words_is_cut_and_a_crash_is_told() {
+        let reason = sh("head -c 60000000 /dev/zero | tr '\\0' x >&2; echo >&2; echo the end >&2; sleep 0.2; kill -KILL $$", 30).unwrap_err().reason;
+        assert!(reason.contains("signal") && reason.len() < 5000, "{reason}");
+        assert!(reason.contains("the end"), "{reason}");
+    }
 }
