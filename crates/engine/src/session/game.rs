@@ -451,7 +451,7 @@ pub(super) mod tests {
             assert_eq!(std::fs::read(folder.join("icon.ico")).unwrap(), ico(&[(16, bitmap(16, [9; 4]))]));
             assert_eq!(std::fs::read(folder.join("disc/DATA/INTRO.BIK")).unwrap(), [7; 5000]);
             let entry = std::fs::read_to_string(folder.join("Dr. Game - 2.0.desktop")).unwrap();
-            assert!(entry.contains(&format!("Icon={}/icon.ico\n", folder.display())), "{entry}");
+            assert!(entry.contains(&format!("Icon={}\n", folder.join("icon.ico").display())), "{entry}");
         }
     }
 

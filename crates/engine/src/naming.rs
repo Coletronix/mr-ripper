@@ -135,6 +135,8 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
         // A folder never replaces one that has something in it, nor a file.
         return std::fs::rename(from, to).map_err(|error| match error.kind() {
             ErrorKind::DirectoryNotEmpty | ErrorKind::NotADirectory => ErrorKind::AlreadyExists.into(),
+            // Windows only says that access is denied.
+            _ if is_taken(to) => ErrorKind::AlreadyExists.into(),
             _ => error,
         });
     }

@@ -261,8 +261,9 @@ fn finish_file(from: &Path, to: &Path) -> Result<PathBuf> {
         std::fs::create_dir_all(parent)?;
     }
     // A full disk or a lost share may only show now, and the file must not get its name then.
-    match std::fs::File::open(from)?.sync_all() {
-        Err(error) if !matches!(error.kind(), ErrorKind::Unsupported | ErrorKind::InvalidInput) => return Err(error.into()),
+    // Opened for writing, as Windows flushes nothing else; where that is not allowed, the file is whole all the same.
+    match File::options().write(true).open(from).and_then(|file| file.sync_all()) {
+        Err(error) if !matches!(error.kind(), ErrorKind::Unsupported | ErrorKind::InvalidInput | ErrorKind::PermissionDenied) => return Err(error.into()),
         _ => {}
     }
     let to = crate::naming::place(from, to)?;
@@ -314,6 +315,18 @@ mod tests {
         assert!(expect_size(&Disc { bytes: 5, ..disc.clone() }, 1001).is_ok(), "only a guess");
         let cd = Disc { kind: DiscKind::AudioCd, bytes: 1000 * 2352, ..disc };
         assert!(expect_size(&cd, 1001).is_err());
+    }
+
+    #[test]
+    fn a_finished_file_gets_its_name_even_when_it_is_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("part"), dir.path().join("Film/Film.mkv"));
+        std::fs::write(&from, "film").unwrap();
+        let mut rights = std::fs::metadata(&from).unwrap().permissions();
+        rights.set_readonly(true);
+        std::fs::set_permissions(&from, rights).unwrap();
+        assert_eq!(finish_file(&from, &to).unwrap(), to);
+        assert_eq!(std::fs::read(&to).unwrap(), b"film");
     }
 
     #[test]

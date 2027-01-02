@@ -88,7 +88,8 @@ impl Broken {
         let kept = unique_path(&self.folder.join("icon-before-repair.exe"));
         // Copied and not moved, so that there is an icon.ico at every moment.
         std::fs::copy(&old, &kept)?;
-        File::open(&kept)?.sync_all()?;
+        // Windows flushes only what is open for writing.
+        File::options().write(true).open(&kept)?.sync_all()?;
         save(&self.folder, ico, ffmpeg, cancel)?;
         Ok(kept)
     }
