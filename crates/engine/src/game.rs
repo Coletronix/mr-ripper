@@ -27,7 +27,7 @@ pub fn detect(fs: &mut dyn DiscFs, has_audio_tracks: bool) -> Option<DetectedGam
     let volume_label = fs.volume_label().trim().to_owned();
     let mut files = Vec::new();
     let mut total_files = 0u64;
-    walk(fs, "", 0, 3, &mut files, &mut total_files);
+    walk(fs, "", 0, 3, &mut files, &mut total_files, &mut { MOST_ENTRIES });
     if total_files == 0 {
         return None;
     }
@@ -169,9 +169,18 @@ pub fn detect(fs: &mut dyn DiscFs, has_audio_tracks: bool) -> Option<DetectedGam
     })
 }
 
-fn walk(fs: &mut dyn DiscFs, dir: &str, depth: usize, max_depth: usize, files: &mut Vec<String>, total_files: &mut u64) {
+fn walk(fs: &mut dyn DiscFs, dir: &str, depth: usize, max_depth: usize, files: &mut Vec<String>, total_files: &mut u64, left: &mut usize) {
+    if depth > DEEPEST {
+        // A folder that holds itself. Two of those would have more ways through them than anyone can count.
+        *left = 0;
+        return;
+    }
     let Ok(entries) = fs.list(dir) else { return };
     for entry in entries {
+        if *left == 0 {
+            return;
+        }
+        *left -= 1;
         if entry.name.is_empty() || entry.name == "." || entry.name == ".." {
             continue;
         }
@@ -183,7 +192,7 @@ fn walk(fs: &mut dyn DiscFs, dir: &str, depth: usize, max_depth: usize, files: &
         if entry.is_dir {
             // Go all the way down so `total_files` counts every file, but list only the
             // shallow ones: detection looks no deeper than `max_depth` folders.
-            walk(fs, &path, depth + 1, max_depth, files, total_files);
+            walk(fs, &path, depth + 1, max_depth, files, total_files, left);
         } else {
             *total_files += 1;
             if depth <= max_depth && files.len() < 4000 {
@@ -548,6 +557,12 @@ pub fn slugify(name: &str) -> String {
 /// Lists the sectors of the disc that cannot be read, which the ISO itself has no way to show.
 /// Copy protection such as SafeDisc looks for exactly these errors.
 pub const BAD_SECTORS_FILE: &str = "bad-sectors.txt";
+/// The names of the files those sectors belong to, if they belong to any.
+pub const DAMAGED_FILES_FILE: &str = "damaged-files.txt";
+
+/// More than any real disc has: folders within folders, and entries in all of them.
+pub(crate) const DEEPEST: usize = 32;
+pub(crate) const MOST_ENTRIES: usize = 500_000;
 
 /// One `first last` pair per line for a sorted list of sectors.
 pub fn sector_ranges(sectors: &[u64]) -> String {
@@ -582,7 +597,6 @@ pub fn write_bundle(
 ) -> Result<Vec<(PathBuf, u64)>> {
     let mut written = Vec::new();
     let slug = slugify(title);
-    let safe_title = sanitize_component(title);
 
     let manifest = Manifest {
         title,
@@ -617,14 +631,21 @@ pub fn write_bundle(
     let win_ps1 = format!("\u{feff}{win_ps1}");
     write_tracked(game_dir.join("Play.ps1"), win_ps1.as_bytes(), false, &mut written)?;
 
-    let desktop = linux_desktop(game_dir, title, icon_file);
-    write_tracked(game_dir.join(format!("{safe_title}.desktop")), desktop.as_bytes(), true, &mut written)?;
+    written.push(write_desktop(game_dir, game_dir, title, icon_file)?);
 
     let readme = readme_text(title, info, iso_file, has_disc_dir);
     write_tracked(game_dir.join("README.txt"), readme.as_bytes(), false, &mut written)?;
 
     sync_dir(game_dir);
     Ok(written)
+}
+
+/// Writes the menu entry into `made_in`. It names the icon by its full path, in the folder the game will be in.
+pub fn write_desktop(made_in: &Path, folder: &Path, title: &str, icon_file: Option<&str>) -> Result<(PathBuf, u64)> {
+    let mut written = Vec::new();
+    let text = linux_desktop(folder, title, icon_file);
+    write_tracked(made_in.join(format!("{}.desktop", sanitize_component(title))), text.as_bytes(), true, &mut written)?;
+    Ok(written.remove(0))
 }
 
 fn write_tracked(path: PathBuf, data: &[u8], executable: bool, written: &mut Vec<(PathBuf, u64)>) -> Result<()> {
