@@ -12,7 +12,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 
 /// A title that has been read from the disc and waits to be written out.
@@ -141,6 +141,7 @@ pub fn run(context: &Context<'_>, picks: &[TitlePick], format: VideoFormat) -> R
     context.need_space(bytes + largest)?;
     let work = WorkDir::new(&job.spec.out_dir, job.id)?;
     let reading = AtomicBool::new(true);
+    let lost = AtomicU64::new(0);
     let mut read_disc = None;
 
     let failures = std::thread::scope(|scope| -> Result<Vec<String>> {
@@ -164,7 +165,7 @@ pub fn run(context: &Context<'_>, picks: &[TitlePick], format: VideoFormat) -> R
             }
             Ok(failures)
         });
-        let read = read_all(context, work, &titles, read_weight, &sender);
+        let read = read_all(context, work, &titles, read_weight, &sender, &lost);
         drop(sender);
         if read.is_err() {
             // What was read stays worth finishing, unless the user stopped the job.
@@ -186,7 +187,10 @@ pub fn run(context: &Context<'_>, picks: &[TitlePick], format: VideoFormat) -> R
     if failures.is_empty() {
         context.eject_if_wanted(read_disc);
     }
+    let lost = lost.into_inner();
     match failures.len() {
+        // The same as for a CD: the files are there, but nobody should throw the disc out because of them.
+        0 if lost > 0 => Err(Error::Partial(format!("{lost} sectors could not be read, so there are gaps; the files were kept. Clean the disc and rip it again."))),
         0 => Ok(()),
         _ if titles.len() == 1 => Err(Error::other(failures.into_iter().next().unwrap_or_default())),
         n if n < titles.len() => Err(Error::Partial(format!("{n} of {} titles failed. {}", titles.len(), failures[0]))),
@@ -248,7 +252,7 @@ fn describe(context: &Context<'_>, titles: &[(&TitlePick, &Title)]) -> Result<()
 }
 
 fn read_all<'a>(
-    context: &Context<'_>, work: &WorkDir, titles: &[(&'a TitlePick, &'a Title)], weight: u32, sender: &mpsc::Sender<Raw<'a>>,
+    context: &Context<'_>, work: &WorkDir, titles: &[(&'a TitlePick, &'a Title)], weight: u32, sender: &mpsc::Sender<Raw<'a>>, lost: &AtomicU64,
 ) -> Result<Vec<String>> {
     let job = context.job;
     let disc = &job.spec.disc;
@@ -269,7 +273,7 @@ fn read_all<'a>(
         job.cancel.check()?;
         job.begin_step(weight);
         job.send(Event::Step { name: format!("Reading {}", call(job, title)) });
-        match read(context, work, &mut backend, order, pick, title) {
+        match read(context, work, &mut backend, order, pick, title, lost) {
             Ok(raw) => {
                 // The writer only goes away when it was cancelled, which the next check notices.
                 sender.send(raw).ok();
@@ -288,7 +292,7 @@ fn read_all<'a>(
     Ok(failures)
 }
 
-fn read<'a>(context: &Context<'_>, work: &WorkDir, backend: &mut Backend, order: usize, pick: &'a TitlePick, title: &'a Title) -> Result<Raw<'a>> {
+fn read<'a>(context: &Context<'_>, work: &WorkDir, backend: &mut Backend, order: usize, pick: &'a TitlePick, title: &'a Title, lost: &AtomicU64) -> Result<Raw<'a>> {
     let job = context.job;
     let mut raw = Raw { pick, title, file: PathBuf::new(), subtitles: Vec::new(), matroska: None };
     match backend {
@@ -303,6 +307,7 @@ fn read<'a>(context: &Context<'_>, work: &WorkDir, backend: &mut Backend, order:
             let mut out = BufWriter::with_capacity(1 << 20, File::create(&raw.file)?);
             let stats = scan.copy_title(title.id, &mut **sectors, &mut out, Some(&mut subtitles), job, &job.cancel)?;
             out.flush()?;
+            lost.fetch_add(stats.bad_sectors, Ordering::Relaxed);
             if stats.bad_sectors > 0 {
                 job.warn(&format!("{} sectors of {} could not be read", stats.bad_sectors, title.name));
             }

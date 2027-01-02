@@ -524,16 +524,17 @@ impl State {
         }
         self.watch_setup();
         for job in self.queue.jobs() {
-            let (over, failed) = {
+            let (over, failed, lost) = {
                 let state = job.state();
                 let failed = if let mrr_engine::job::Phase::Failed(reason) = &state.phase { Some(reason.clone()) } else { None };
-                (state.phase == mrr_engine::job::Phase::Done || failed.is_some(), failed)
+                (state.phase == mrr_engine::job::Phase::Done || failed.is_some(), failed, state.lost_sectors())
             };
             if over && self.finished.insert(job.id) && !self.demo {
                 if matches!(job.spec.work, Work::Backup | Work::Iso { .. }) {
                     self.find_backups();
                 }
                 match failed {
+                    None if lost > 0 => self.toast(LogLevel::Warning, format!("{} has problems: {lost} sectors could not be read", job.spec.title())),
                     None => self.toast(LogLevel::Info, format!("{} is ready", job.spec.title())),
                     Some(reason) => self.toast(LogLevel::Error, format!("{}: {reason}", job.spec.title())),
                 }

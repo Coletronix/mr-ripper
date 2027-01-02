@@ -265,7 +265,7 @@ fn problems(job: &Job) -> Vec<String> {
             other => other.words(),
         })).collect();
     }
-    let lost: u64 = state.issues.iter().filter(|(_, _, recovered)| !recovered).map(|(_, count, _)| u64::from(*count)).sum();
+    let lost = state.lost_sectors();
     if lost > 0 { vec![format!("{lost} sectors could not be read")] } else { Vec::new() }
 }
 

@@ -125,6 +125,10 @@ impl JobState {
             _ => ((self.steps.0 as f32 + self.weight as f32 * self.progress.fraction()) / self.steps.1.max(1) as f32).clamp(0.0, 1.0),
         }
     }
+    /// Sectors that could not be read and are missing from what was made.
+    pub fn lost_sectors(&self) -> u64 {
+        self.issues.iter().filter(|(_, _, recovered)| !recovered).map(|(_, count, _)| u64::from(*count)).sum()
+    }
     pub fn elapsed(&self) -> Duration {
         match (self.started, self.finished) {
             (Some(start), Some(end)) => end - start,

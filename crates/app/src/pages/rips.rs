@@ -37,14 +37,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
 fn entry(app: &mut App, ui: &mut Ui, job: &Job) {
     let tokens = t();
-    let (phase, elapsed, files) = {
+    let (phase, elapsed, files, lost) = {
         let state = job.state();
-        (state.phase.clone(), state.elapsed(), state.files.clone())
+        (state.phase.clone(), state.elapsed(), state.files.clone(), state.lost_sectors())
     };
     let open = app.open_jobs.contains(&job.id);
     card(ui, |ui| {
         ui.horizontal(|ui| {
             let (icon, color) = match &phase {
+                Phase::Done if lost > 0 => (icons::WARNING_CIRCLE, tokens.warning),
                 Phase::Done => (icons::CHECK_CIRCLE, tokens.good),
                 Phase::Failed(_) => (icons::WARNING_CIRCLE, tokens.error),
                 Phase::Cancelled => (icons::MINUS, tokens.dim),
@@ -92,6 +93,11 @@ fn entry(app: &mut App, ui: &mut Ui, job: &Job) {
         if let Phase::Failed(reason) = &phase {
             ui.add_space(4.0);
             kit::notice(ui, icons::WARNING_CIRCLE, tokens.error, reason);
+        }
+        if phase == Phase::Done && lost > 0 {
+            ui.add_space(4.0);
+            let why = if matches!(job.spec.work, Work::Game { .. }) { " Some games have such places on purpose, as copy protection." } else { " Clean the disc and try again." };
+            kit::notice(ui, icons::WARNING_CIRCLE, tokens.warning, &format!("{lost} sectors could not be read and are blank in the copy.{why}"));
         }
         if !phase.is_over() {
             ui.add_space(2.0);

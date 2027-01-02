@@ -87,7 +87,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
             Work::Game { name, .. } => {
                 // The same name the rip will use, including a " (2)" when the folder exists.
                 let folder = mrr_engine::game::folder_name(name, &spec.disc.name);
-                let path = mrr_engine::naming::unique_path(&spec.out_dir.join(&folder));
+                let path = mrr_engine::naming::unique_folder(&spec.out_dir.join(&folder));
                 let folder = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(folder);
                 Some(format!("{folder}/  (ISO + Play.bat + play.sh)"))
             }

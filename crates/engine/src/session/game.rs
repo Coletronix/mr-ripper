@@ -41,13 +41,16 @@ pub fn run(context: &Context<'_>, format: GameFormat, requested_name: &str) -> R
     let work = WorkDir::new(&job.spec.out_dir, job.id)?;
     let made = work.file("game");
     std::fs::create_dir(&made)?;
-    let (files, icon) = run_inner(context, &made, raw_name, &safe_name, &info, extract_files, from_folder)?;
+    let Made { files, icon, not_extracted } = run_inner(context, &made, raw_name, &safe_name, &info, extract_files, from_folder)?;
     job.cancel.check()?;
     let folder = publish(&made, &job.spec.out_dir.join(&safe_name), raw_name, icon.as_deref())?;
     for (name, bytes) in files {
         job.send(Event::FileWritten { path: folder.join(name), bytes });
     }
-    Ok(())
+    match not_extracted {
+        Some(error) => Err(Error::Partial(format!("The disc image was made, but its files could not be taken out of it ({error}). It may still run from the image."))),
+        None => Ok(()),
+    }
 }
 
 /// Gives the finished folder its name. The menu entry holds that name, so it is written for each one that is tried.
@@ -67,6 +70,13 @@ fn publish(made: &Path, wanted: &Path, title: &str, icon: Option<&str>) -> Resul
     Err(Error::other(format!("there is no free name for {}", wanted.display())))
 }
 
+/// What was put together, and what went wrong without costing the whole rip.
+struct Made {
+    files: Vec<(String, u64)>,
+    icon: Option<String>,
+    not_extracted: Option<Error>,
+}
+
 fn run_inner(
     context: &Context<'_>,
     out_dir: &Path,
@@ -75,8 +85,9 @@ fn run_inner(
     info: &GameInfo,
     extract_files: bool,
     from_folder: bool,
-) -> Result<(Vec<(String, u64)>, Option<String>)> {
+) -> Result<Made> {
     let job = context.job;
+    let mut not_extracted = None;
     let mut files = Vec::new();
     let disc = &job.spec.disc;
     let total_weight = 10;
@@ -157,6 +168,7 @@ fn run_inner(
                 Err(error) => {
                     let _ = std::fs::remove_dir_all(&disc_dir);
                     job.warn(&format!("Could not extract files from the ISO ({error}); launchers will mount the ISO directly"));
+                    not_extracted = Some(error);
                 }
             }
             job.step_done(3, true);
@@ -181,7 +193,7 @@ fn run_inner(
     files.extend(written.into_iter().map(|(path, bytes)| (path.file_name().unwrap_or_default().to_string_lossy().into_owned(), bytes)));
     game::sync_dir(out_dir);
     job.step_done(1, true);
-    Ok((files, icon_file))
+    Ok(Made { files, icon: icon_file, not_extracted })
 }
 
 /// The files that lie on sectors which could not be read. An image shows no sign of them, and a game may install for a long
@@ -453,6 +465,18 @@ pub(super) mod tests {
         assert!(rip(&job).is_err());
         assert!(names(&out).is_empty());
         assert!(job.state().files.is_empty());
+    }
+
+    #[test]
+    fn a_game_from_an_image_that_was_cut_short_is_not_called_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let (disc, out) = (dir.path().join("disc.iso"), dir.path().join("games"));
+        let image = image();
+        std::fs::write(&disc, &image[..image.len() - 2 * SECTOR]).unwrap();
+        let job = job(Source::Iso(disc), &out, "Game");
+        let result = rip(&job);
+        assert!(matches!(result, Err(Error::Partial(_))), "{result:?}");
+        assert!(out.join("Game/Game.iso").is_file() && !out.join("Game/disc").exists());
     }
 
     #[test]

@@ -578,6 +578,7 @@ fn run() -> Result<(), String> {
             match phase {
                 Phase::Failed(reason) => return Err(reason),
                 Phase::Cancelled => return Err("cancelled".into()),
+                _ if state.lost_sectors() > 0 => println!("Made in {}, but {} sectors are missing from it", clock(state.elapsed()), state.lost_sectors()),
                 _ => println!("Done in {}", clock(state.elapsed())),
             }
         }

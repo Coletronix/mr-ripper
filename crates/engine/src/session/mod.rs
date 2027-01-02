@@ -155,7 +155,9 @@ impl WorkDir {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => None,
             Err(error) => Some(Err(error)),
         });
-        let path = path.unwrap_or_else(|| Err(ErrorKind::AlreadyExists.into()))?;
+        let path = path
+            .unwrap_or_else(|| Err(ErrorKind::AlreadyExists.into()))
+            .map_err(|e| Error::other(format!("{} cannot be written to: {e}", out_dir.display())))?;
         let mut owner = File::create(path.join(OWNER)).ok().filter(|file| file.try_lock().is_ok());
         // Only what has this name in it is ever tidied up, so without a lock there is none.
         if let Some(file) = &mut owner {
