@@ -57,7 +57,8 @@ pub fn run(context: &Context<'_>, format: GameFormat, requested_name: &str) -> R
 fn publish(made: &Path, wanted: &Path, title: &str, icon: Option<&str>) -> Result<PathBuf> {
     for _ in 0..1000 {
         let folder = unique_folder(wanted);
-        game::write_desktop(made, &folder, title, icon)?;
+        // A menu entry is not opened from where the rip was started.
+        game::write_desktop(made, &std::path::absolute(&folder)?, title, icon)?;
         match rename_new(made, &folder) {
             Ok(()) => {
                 folder.parent().into_iter().for_each(game::sync_dir);

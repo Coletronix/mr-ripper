@@ -168,10 +168,10 @@ pub fn describe_named(
         Some(stem) => format!("{stem}.nfo"),
         None => "movie.nfo".to_owned(),
     };
-    if let Some(path) = missing(&nfo_name) {
-        if put(&path, nfo(film).as_bytes())? {
-            written.push(path);
-        }
+    if let Some(path) = missing(&nfo_name)
+        && put(&path, nfo(film).as_bytes())?
+    {
+        written.push(path);
     }
     let poster_names: Vec<String> = match flat_stem {
         Some(stem) => vec![format!("{stem}-poster.jpg")],
