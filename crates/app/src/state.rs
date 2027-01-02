@@ -245,7 +245,13 @@ impl State {
         };
         if let Some(trouble) = trouble {
             let text = match Settings::keep_damaged() {
-                Ok(path) => format!("{trouble}. The old file was kept as {}", path.display()),
+                Ok(path) => {
+                    // Now, or the next start would find no file at all.
+                    if let Err(error) = state.settings.save(&state.settings) {
+                        log::warn!("the settings were not saved: {error}");
+                    }
+                    format!("{trouble}. The old file was kept as {}", path.display())
+                }
                 Err(error) => format!("{trouble}. It could not be kept: {error}"),
             };
             state.toasts.push(Toast { level: LogLevel::Warning, text, until: 30.0 });
