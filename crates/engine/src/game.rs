@@ -18,6 +18,7 @@ pub struct DetectedGame {
 struct Autorun {
     open: Option<String>,
     icon: Option<String>,
+    icon_index: i32,
     label: Option<String>,
 }
 
@@ -82,11 +83,9 @@ pub fn detect(fs: &mut dyn DiscFs, has_audio_tracks: bool) -> Option<DetectedGam
         .open
         .as_deref()
         .and_then(|raw| resolve_disc_path(raw, &lower_map));
-    let autorun_icon = autorun
-        .icon
-        .as_deref()
-        .and_then(|raw| resolve_disc_path(raw, &lower_map))
-        .or_else(|| find_root_icon(&files));
+    let named_icon = autorun.icon.as_deref().and_then(|raw| resolve_disc_path(raw, &lower_map));
+    let icon_index = if named_icon.is_some() { autorun.icon_index } else { 0 };
+    let autorun_icon = named_icon.or_else(|| find_root_icon(&files));
 
     let setup_app_name = files
         .iter()
@@ -162,6 +161,7 @@ pub fn detect(fs: &mut dyn DiscFs, has_audio_tracks: bool) -> Option<DetectedGam
             installer,
             executable: direct_exe,
             icon: autorun_icon,
+            icon_index,
             win_compat,
             has_audio_tracks,
             files: total_files,
@@ -317,9 +317,11 @@ fn parse_autorun(text: &str) -> Autorun {
                 }
             }
             "icon" if out.icon.is_none() => {
-                let target = val.split(',').next().unwrap_or(val).trim().trim_matches('"');
+                let (target, index) = val.rsplit_once(',').unwrap_or((val, ""));
+                let target = target.trim().trim_matches('"').trim();
                 if !target.is_empty() {
                     out.icon = Some(target.to_owned());
+                    out.icon_index = index.trim().parse().unwrap_or(0);
                 }
             }
             "label" if out.label.is_none() => {
@@ -332,6 +334,11 @@ fn parse_autorun(text: &str) -> Autorun {
         }
     }
     out
+}
+
+/// The number of the icon that a disc's `autorun.inf` asks for.
+pub(crate) fn icon_index(fs: &mut dyn DiscFs) -> i32 {
+    parse_autorun(&read_text_lossy(fs, "autorun.inf", 32 * 1024)).icon_index
 }
 
 fn strip_exe_args(val: &str) -> String {
@@ -1511,6 +1518,23 @@ mod tests {
         assert_eq!(found.info.icon.as_deref(), Some("lego island 2.ico"));
         assert_eq!(found.info.win_compat, "win98");
         assert_eq!(found.info.files, 7);
+    }
+
+    #[test]
+    fn the_icon_may_be_inside_a_program() {
+        let icon = |line: &str| {
+            let mut disc = FakeDisc::new("FORD")
+                .file("autorun.inf", format!("[autorun]\r\nopen=ford.exe\r\n{line}\r\n"))
+                .file("FORD.EXE", fake_pe())
+                .file("intro.bik", b"video")
+                .file("other.ico", b"icon");
+            let info = detect(&mut disc, false).unwrap().info;
+            (info.icon.unwrap(), info.icon_index, icon_index(&mut disc))
+        };
+        assert_eq!(icon("ICON=ford.exe"), ("FORD.EXE".into(), 0, 0));
+        assert_eq!(icon("icon = \"ford.exe\", 3"), ("FORD.EXE".into(), 3, 3));
+        assert_eq!(icon("icon=ford.exe,-101"), ("FORD.EXE".into(), -101, -101));
+        assert_eq!(icon("icon=missing.exe,4"), ("other.ico".into(), 0, 4));
     }
 
     #[test]

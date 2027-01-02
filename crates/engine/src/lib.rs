@@ -5,6 +5,7 @@ pub mod events;
 pub mod ffmpeg;
 pub mod film;
 pub mod game;
+pub mod icon;
 pub mod job;
 pub mod library;
 pub mod makemkv;

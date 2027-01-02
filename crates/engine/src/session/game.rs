@@ -1,16 +1,13 @@
 //! Ripping a ROM game disc into a playable Windows + Linux bundle.
 use super::{Context, Meter, WorkDir, backup, open};
-use crate::game;
+use crate::{game, icon};
 use crate::job::Phase;
 use crate::naming::unique_path;
 use crate::settings::GameFormat;
-use crate::tools::run_capture;
 use mrr_core::{CancelToken, DiscFs, Error, Event, EventSink, GameInfo, Result, SECTOR, Source};
-use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 pub fn run(context: &Context<'_>, format: GameFormat, requested_name: &str) -> Result<()> {
     let job = context.job;
@@ -177,40 +174,16 @@ fn extract_icon(
     cancel: &CancelToken,
 ) -> Option<String> {
     let rel = info.icon.as_deref()?;
-    let ico_bytes = if has_disc_dir {
-        let mut fs = mrr_core::FolderFs::new(out_dir.join("disc"));
-        fs.read(rel).ok()?
+    let mut fs: Box<dyn DiscFs> = if has_disc_dir {
+        Box::new(mrr_core::FolderFs::new(out_dir.join("disc")))
     } else {
-        let mut fs = open::files(&Source::Iso(iso_path?.to_owned())).ok()?;
-        fs.read(rel).ok()?
+        open::files(&Source::Iso(iso_path?.to_owned())).ok()?
     };
-    let ico_path = out_dir.join("icon.ico");
-    let mut ico_file = File::create(&ico_path).ok()?;
-    ico_file.write_all(&ico_bytes).ok()?;
-    ico_file.sync_all().ok()?;
-    // Convert .ico to .png via ffmpeg when available so Linux desktop environments display it reliably.
-    if let Some(ffmpeg) = &context.tools.ffmpeg {
-        let png_path = out_dir.join("icon.png");
-        let args = ffmpeg.args(&[
-            OsString::from("-y"),
-            OsString::from("-v"),
-            OsString::from("error"),
-            OsString::from("-i"),
-            ico_path.as_os_str().to_owned(),
-            OsString::from("-frames:v"),
-            OsString::from("1"),
-            png_path.as_os_str().to_owned(),
-        ]);
-        if run_capture(&ffmpeg.path, &args, cancel, Some(Duration::from_secs(15))).is_ok_and(|o| o.status.success())
-            && png_path.is_file()
-        {
-            if let Ok(png_file) = File::open(&png_path) {
-                let _ = png_file.sync_all();
-            }
-            return Some("icon.png".into());
-        }
-    }
-    Some("icon.ico".into())
+    let Some(ico) = icon::read(&mut *fs, rel, info.icon_index) else {
+        context.job.info(&format!("There is no icon in {rel}"));
+        return None;
+    };
+    icon::save(out_dir, &ico, context.tools.ffmpeg.as_ref(), cancel).ok().map(str::to_owned)
 }
 
 fn extract_disc_fs(

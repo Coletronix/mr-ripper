@@ -11,7 +11,7 @@ use mrr_engine::settings::{AudioFormat, EngineChoice, GameFormat, Names, Setting
 use mrr_engine::setup::{self, Elevate, Part, System, Way};
 use mrr_engine::tools::Tools;
 use mrr_engine::watch::{self, DriveStatus};
-use mrr_engine::{backups, names, picks};
+use mrr_engine::{backups, icon, names, picks};
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -32,6 +32,8 @@ mrrip - rip DVDs, Blu-rays, 4K discs, audio CDs and ROM game discs
   mrrip register KEY           give MakeMKV your key
   mrrip plugins                list the plugins, and which are on
   mrrip plugins test NAME      send a test message through one
+  mrrip repair-icons FOLDER    look for game rips whose icon.ico is a whole program, made by older
+                               versions; with --write, put the real icon there and keep the old file
   mrrip check-4k               ask MakeMKV whether the drives read 4K discs
 
 SOURCE is a drive, a disc image or a folder; the first drive when left out.
@@ -48,6 +50,7 @@ SOURCE is a drive, a disc image or a folder; the first drive when left out.
       --engine NAME            auto native makemkv
       --offline                do not look anything up online
       --json                   machine-readable scan
+      --write                  let repair-icons change files
   -y, --yes                    do not ask before installing";
 
 #[derive(Default)]
@@ -63,6 +66,7 @@ struct Args {
     jellyfin: bool,
     tmdb: Option<u64>,
     json: bool,
+    write: bool,
     yes: bool,
 }
 
@@ -84,6 +88,7 @@ fn args() -> Result<Args, String> {
             "--jellyfin" => parsed.jellyfin = true,
             "--offline" => parsed.offline = true,
             "--json" => parsed.json = true,
+            "--write" => parsed.write = true,
             "-y" | "--yes" => parsed.yes = true,
             "-h" | "--help" | "help" => {
                 println!("{HELP}");
@@ -374,6 +379,38 @@ fn plugins(args: &Args, settings: &Settings) -> Result<(), String> {
     Ok(())
 }
 
+/// Shows, and with `--write` repairs, game rips that have a program where their icon should be.
+fn repair_icons(args: &Args, settings: &Settings) -> Result<(), String> {
+    let folder = args.words.get(1).ok_or("give the folder of a game, or the one your games are in")?;
+    let broken = icon::find_broken(folder.as_ref()).map_err(|e| format!("{folder}: {e}"))?;
+    if broken.is_empty() {
+        println!("No game in {folder} has this problem");
+        return Ok(());
+    }
+    let tools = if args.write { Tools::detect(&settings.tool_paths) } else { Tools::default() };
+    let mut failed = 0;
+    for game in &broken {
+        let name = game.folder.display();
+        if !game.can_be_repaired() {
+            println!("{name}: icon.ico is a program without an icon; left as it is");
+        } else if !args.write {
+            println!("{name}: icon.ico is a program; its icon can be taken out");
+        } else {
+            match game.repair(tools.ffmpeg.as_ref(), &CancelToken::new()) {
+                Ok(kept) => println!("{name}: repaired; the old file is now {}", kept.file_name().unwrap_or_default().to_string_lossy()),
+                Err(error) => {
+                    failed += 1;
+                    eprintln!("{name}: {error}");
+                }
+            }
+        }
+    }
+    if !args.write {
+        println!("\nNothing was changed. Add --write to repair them.");
+    }
+    if failed > 0 { Err(format!("{failed} could not be repaired")) } else { Ok(()) }
+}
+
 fn run() -> Result<(), String> {
     let args = args()?;
     let mut settings = Settings::load();
@@ -458,6 +495,7 @@ fn run() -> Result<(), String> {
             setup::register(tools.require_makemkvcon().map_err(|e| e.to_string())?, key).map_err(|e| e.to_string())?;
             println!("MakeMKV accepted the key");
         }
+        Some("repair-icons") => repair_icons(&args, &settings)?,
         Some("plugins") => plugins(&args, &settings)?,
         Some("check-4k") => {
             let tools = Tools::detect(&settings.tool_paths);
