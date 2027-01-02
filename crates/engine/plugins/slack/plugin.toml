@@ -13,4 +13,4 @@ hint = "https://hooks.slack.com/services/…"
 
 [send]
 url = "{link}"
-json = { text = "*{title}*\n{message}" }
+json = { text = "*{title:slack}*\n{message:slack}" }

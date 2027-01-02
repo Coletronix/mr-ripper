@@ -95,7 +95,10 @@ Then one of the two things a plugin can do:
 `{name}` stands for a field or a detail. A JSON value that is nothing but one name keeps its type, so `"{files}"` becomes a
 list, and `"{details}"` an object with everything. A header or JSON entry is left out when all names in it are empty.
 In an address, what is filled in after the beginning is escaped. `{server:host}` is an address without `https://`, and
-`{server:secure}` tells whether it is `https`.
+`{server:secure}` tells whether it is `https`. `{title:slack}` is a text in which Slack finds no mentions or links.
+
+Names come from discs and from the internet. In `[run]`, one that is an argument by itself can begin with `-` and be taken
+for an option; `["--", "{disc}"]` or the environment variables are safer.
 
 There are no conditions, loops or answers to read. What needs those is a job for `[run]`.
 

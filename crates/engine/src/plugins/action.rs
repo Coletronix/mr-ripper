@@ -65,6 +65,8 @@ impl Values<'_> {
         match filter {
             "host" => text.split_once("://").map_or(text.as_str(), |(_, rest)| rest).trim_end_matches('/').to_owned(),
             "secure" => (!text.starts_with("http://")).to_string(),
+            // To Slack, `<!channel>` in a disc's name would be a call to everyone.
+            "slack" => text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"),
             _ => text,
         }
     }
