@@ -680,8 +680,17 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\"'\"'"))
 }
 
+/// PowerShell takes curly quotes for straight ones, so a disc called `Kid’s Game` would end the text there and the rest of
+/// its name would be run.
 fn ps_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+    let mut out = String::from("'");
+    for c in s.chars() {
+        if matches!(c, '\'' | '\u{2018}'..='\u{201B}') {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out + "'"
 }
 
 fn win_rel(p: &str) -> String {
@@ -842,10 +851,12 @@ fi
 
 # Keep the .desktop icon path valid even after this folder is moved.
 if [ -f "$DIR/$DESKTOP_FILE" ] && [ -w "$DIR/$DESKTOP_FILE" ]; then
+  # To sed, & stands for what was there before.
+  ICON_DIR="$(printf '%s' "$DIR" | sed 's/[\\&|]/\\&/g')"
   if [ -f "$DIR/icon.png" ]; then
-    sed -i "s|^Icon=.*|Icon=$DIR/icon.png|" "$DIR/$DESKTOP_FILE" 2>/dev/null || true
+    sed -i "s|^Icon=.*|Icon=$ICON_DIR/icon.png|" "$DIR/$DESKTOP_FILE" 2>/dev/null || true
   elif [ -f "$DIR/icon.ico" ]; then
-    sed -i "s|^Icon=.*|Icon=$DIR/icon.ico|" "$DIR/$DESKTOP_FILE" 2>/dev/null || true
+    sed -i "s|^Icon=.*|Icon=$ICON_DIR/icon.ico|" "$DIR/$DESKTOP_FILE" 2>/dev/null || true
   fi
 fi
 
@@ -1226,7 +1237,7 @@ $MountedByUs = $false
 $DiscRoot = $null
 
 function Get-DiscRoot {{
-    if ($IsoPath -and (Test-Path $IsoPath)) {{
+    if ($IsoPath -and (Test-Path -LiteralPath $IsoPath)) {{
         $existing = Get-DiskImage -ImagePath $IsoPath -ErrorAction SilentlyContinue
         if ($existing -and $existing.Attached) {{
             $vol = ($existing | Get-Volume | Select-Object -First 1)
@@ -1242,7 +1253,7 @@ function Get-DiscRoot {{
         }}
     }}
     $fallback = Join-Path $Dir "disc"
-    if (Test-Path $fallback) {{ return $fallback }}
+    if (Test-Path -LiteralPath $fallback) {{ return $fallback }}
     throw "Could not mount $IsoFile and no disc\ folder was found."
 }}
 
@@ -1257,7 +1268,7 @@ function Get-StartMenuLinks {{
         Get-ChildItem -Path $r -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object {{
             try {{
                 $target = $shell.CreateShortcut($_.FullName).TargetPath
-                if ($target -and $target.ToLower().EndsWith('.exe') -and (Test-Path $target)) {{
+                if ($target -and $target.ToLower().EndsWith('.exe') -and (Test-Path -LiteralPath $target)) {{
                     $map[$_.FullName] = $target
                 }}
             }} catch {{}}
@@ -1293,7 +1304,7 @@ try {{
 
     if (-not $Install -and (Test-Path $LaunchRecord)) {{
         $saved = (Get-Content $LaunchRecord -Raw).Trim()
-        if ($saved -and (Test-Path $saved)) {{
+        if ($saved -and (Test-Path -LiteralPath $saved)) {{
             Start-GameExe $saved
             exit 0
         }}
@@ -1620,6 +1631,55 @@ mod tests {
         wii[0x18..0x1C].copy_from_slice(&0x5D1C_9EA3u32.to_be_bytes());
         assert_eq!(detect_nintendo(&wii).unwrap().info.platform, GamePlatform::Wii);
         assert!(detect_nintendo(&[0u8; 0x400]).is_none());
+    }
+
+    #[test]
+    fn powershell_finds_no_end_of_a_quoted_name_in_it() {
+        // How PowerShell reads a text in single quotes: any of these ends it, unless there are two in a row.
+        fn read(text: &str) -> (String, String) {
+            let quote = |c: char| "'\u{2018}\u{2019}\u{201A}\u{201B}".contains(c);
+            let mut chars = text.chars().skip(1).peekable();
+            let mut out = String::new();
+            while let Some(c) = chars.next() {
+                if quote(c) && chars.next_if(|c| quote(*c)).is_none() {
+                    break;
+                }
+                out.push(c);
+            }
+            (out, chars.collect())
+        }
+        for name in ["Kid\u{2019}s Game", "a\u{2018}; calc; \u{201B}b", "it's", "\u{201A}'\u{2019}", "plain"] {
+            assert_eq!(read(&ps_quote(name)), (name.to_owned(), String::new()));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn play_sh_finds_the_icon_in_a_folder_with_signs_in_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Cops & Robbers [2] $HOME `x`");
+        std::fs::create_dir(&folder).unwrap();
+        let info = GameInfo { platform: GamePlatform::WindowsPc, installer: Some("Setup.exe".into()), ..Default::default() };
+        write_bundle(&folder, "Cops & Robbers", &info, None, true, Some("icon.png")).unwrap();
+        std::fs::write(folder.join("icon.png"), "x").unwrap();
+        let moved = dir.path().join("New | Home & Away");
+        std::fs::rename(&folder, &moved).unwrap();
+        // It stops when it finds no disc, which is after this.
+        let run = std::process::Command::new("bash").arg(moved.join("play.sh")).env("WINE", "true").stdin(std::process::Stdio::null()).stdout(std::fs::File::open("/dev/null").unwrap()).env("PATH", no_dialogs(dir.path())).output().unwrap();
+        assert!(!run.status.success());
+        let entry = std::fs::read_to_string(moved.join("Cops & Robbers.desktop")).unwrap();
+        assert!(entry.contains(&format!("\nIcon={}/icon.png\n", moved.display())), "{entry}");
+    }
+
+    /// The system's programs, without the ones that would open a window.
+    #[cfg(unix)]
+    fn no_dialogs(dir: &Path) -> String {
+        for name in ["zenity", "kdialog"] {
+            let path = dir.join(name);
+            std::fs::write(&path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        format!("{}:{}", dir.display(), std::env::var("PATH").unwrap_or_default())
     }
 
     #[test]
