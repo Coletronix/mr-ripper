@@ -91,6 +91,10 @@ pub struct ScsiDrive<T: ScsiTransport> {
     hides_errors: bool,
     /// Something was read from the disc that is in now.
     has_read: bool,
+    /// The last sector with something in it that was read from that disc, to know the disc by.
+    witness: Option<(u32, Vec<u8>)>,
+    /// The same for an audio CD: its table of contents.
+    known_toc: Option<Toc>,
     /// That disc came out. What is in the drive now may be another one, so nothing more is read through this handle.
     disc_left: bool,
 }
@@ -106,6 +110,8 @@ impl<T: ScsiTransport> ScsiDrive<T> {
             c2_supported: None,
             hides_errors: false,
             has_read: false,
+            witness: None,
+            known_toc: None,
             disc_left: false,
         };
 
@@ -175,6 +181,11 @@ impl<T: ScsiTransport> ScsiDrive<T> {
                         }
                         let reads_data = matches!(cdb.first(), Some(0x28 | 0xA8 | 0xBE));
                         if reads_data && self.has_read && (s.is_media_changed() || s.is_no_medium()) {
+                            // A drive that was reset, by a USB adapter for example, says the same of the disc it had.
+                            if s.is_media_changed() && attempt < MAX_UA_RETRIES && self.is_same_disc() {
+                                debug!("SCSI 0x{:02X}: {s}, but it is the same disc", cdb[0]);
+                                continue;
+                            }
                             debug!("SCSI 0x{:02X}: the disc came out: {s}", cdb[0]);
                             self.disc_left = true;
                             return Err(Error::NoDisc);
@@ -195,6 +206,37 @@ impl<T: ScsiTransport> ScsiDrive<T> {
             }
         }
         unreachable!("loop always returns")
+    }
+
+    /// Whether the disc in the drive is the one that was read from so far.
+    fn is_same_disc(&mut self) -> bool {
+        let Some((lba, expected)) = self.witness.clone() else {
+            return self.known_toc.clone().is_some_and(|known| self.read_toc().is_ok_and(|toc| toc == known));
+        };
+        let mut sector = vec![0; SECTOR];
+        let mut failures = 0;
+        for _ in 0..40 {
+            // Straight to the drive: what it answers here must not start another such check.
+            let Ok(response) = self.transport.execute(&cdb::read_10(lba, 1), DataDirection::FromDevice, &mut sector, DEFAULT_TIMEOUT) else {
+                return false;
+            };
+            let sense = SenseData::parse(&response.sense);
+            match response.status {
+                STATUS_GOOD => return response.transferred >= SECTOR && sector == expected,
+                STATUS_CHECK_CONDITION if sense.as_ref().is_some_and(|s| s.is_no_medium()) => return false,
+                // It has to spin up again first.
+                STATUS_CHECK_CONDITION if sense.as_ref().is_some_and(|s| s.is_unit_attention() || s.is_becoming_ready()) => {
+                    thread::sleep(READY_RETRY_DELAY);
+                }
+                _ => {
+                    failures += 1;
+                    if failures == 3 {
+                        return false;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Execute a SCSI command, also waiting briefly if the drive reports "in process of becoming ready".
@@ -517,7 +559,12 @@ impl<T: ScsiTransport> ScsiDrive<T> {
             self.hides_errors = true;
             return Ok(ExecResult::CheckCondition(Some(SenseData::unreadable(bad.into()))));
         }
-        self.has_read |= matches!(result, ExecResult::Ok(n) if n >= buf.len());
+        if matches!(result, ExecResult::Ok(n) if n >= buf.len()) {
+            self.has_read = true;
+            if let Some(sector) = buf.as_chunks::<SECTOR>().0.last().filter(|s| s.iter().any(|&b| b != 0)) {
+                self.witness = Some((lba32 + blocks as u32 - 1, sector.to_vec()));
+            }
+        }
         Ok(result)
     }
 
@@ -610,6 +657,17 @@ impl<T: ScsiTransport> ScsiDrive<T> {
             debug!("sector {lba} read attempt {} failed: {last_reason}", attempt + 1);
         }
         Err(Error::BadSector { lba, reason: last_reason })
+    }
+
+    fn read_toc(&mut self) -> Result<Toc> {
+        // Prefer Full TOC (format 2) so multi-session enhanced CDs get `first_session_leadout`.
+        if let Ok(raw) = self.read_toc_raw(TOC_FORMAT_FULL, true, 1)
+            && let Ok(toc) = parse_toc_format2(&raw)
+        {
+            return Ok(toc);
+        }
+        let raw = self.read_toc_raw(TOC_FORMAT_FORMATTED, false, 0)?;
+        parse_toc_format0(&raw)
     }
 
     fn read_toc_raw(&mut self, format: u8, msf: bool, track_or_session: u8) -> Result<Vec<u8>> {
@@ -712,14 +770,9 @@ impl<T: ScsiTransport> CdDrive for ScsiDrive<T> {
     }
 
     fn toc(&mut self) -> Result<Toc> {
-        // Prefer Full TOC (format 2) so multi-session enhanced CDs get `first_session_leadout`.
-        if let Ok(raw) = self.read_toc_raw(TOC_FORMAT_FULL, true, 1)
-            && let Ok(toc) = parse_toc_format2(&raw)
-        {
-            return Ok(toc);
-        }
-        let raw = self.read_toc_raw(TOC_FORMAT_FORMATTED, false, 0)?;
-        parse_toc_format0(&raw)
+        let toc = self.read_toc()?;
+        self.known_toc = Some(toc.clone());
+        Ok(toc)
     }
 
     fn supports_c2(&mut self) -> bool {
