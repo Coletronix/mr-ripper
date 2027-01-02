@@ -447,7 +447,7 @@ fn place(source: &Source) -> String {
     }
 }
 
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     if bytes < 1_000_000_000 { format!("{:.0} MB", bytes as f64 / 1e6) } else { format!("{:.1} GB", bytes as f64 / 1e9) }
 }
 
@@ -503,7 +503,7 @@ fn day_of(text: &str) -> Option<i64> {
     (guess..guess + 800).find(|day_number| civil(*day_number) == (year, month, day))
 }
 
-fn computer() -> String {
+pub(crate) fn computer() -> String {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
         let said = || crate::tools::prepare_command("hostname".as_ref(), &[]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned());

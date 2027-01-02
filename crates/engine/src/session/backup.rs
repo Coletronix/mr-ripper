@@ -1,11 +1,10 @@
 //! A playable copy of the whole disc, which can be ripped from later.
-use super::{Context, Meter, WorkDir, finish_file, open};
+use super::{Context, Meter, WorkDir, finish_file, folder_size, open};
 use crate::job::Phase;
 use crate::naming::{place, sanitize_component};
 use mrr_core::{CancelToken, DiscKind, Error, Event, EventSink, Presence, Result, SECTOR, SectorReader, Source};
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::path::Path;
 use std::sync::Mutex;
 
 const CHUNK: u64 = 128;
@@ -270,18 +269,6 @@ pub fn run(context: &Context<'_>) -> Result<()> {
     drop(source);
     context.release(slot);
     Ok(())
-}
-
-fn folder_size(path: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(path) else { return 0 };
-    entries
-        .flatten()
-        .map(|e| match e.metadata() {
-            Ok(meta) if meta.is_dir() => folder_size(&e.path()),
-            Ok(meta) => meta.len(),
-            Err(_) => 0,
-        })
-        .sum()
 }
 
 #[cfg(test)]

@@ -341,7 +341,7 @@ fn read<'a>(context: &Context<'_>, work: &WorkDir, backend: &mut Backend, order:
             let sink = MakeMkvProgress { job, title, meter: Mutex::new(Meter::new()), saving: AtomicBool::new(false) };
             let tool = context.tools.require_makemkvcon()?;
             raw.file = crate::makemkv::rip_title_with_min_length(
-                tool, context.source(), title.id, Some(MAKEMKV_MIN_SECONDS), Some(&profile), &work.0, &sink, &job.cancel,
+                tool, context.source(), title.id, Some(MAKEMKV_MIN_SECONDS), Some(&profile), &work.path, &sink, &job.cancel,
             )?;
             raw.matroska = Some(title.streams.iter().filter(|s| cores || !(s.kind == StreamKind::Audio && s.derived)).cloned().collect());
         }
